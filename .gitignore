@@ -1,0 +1,10 @@
+__pycache__/
+.pytest_cache/
+.venv/
+build/
+dist/
+*.spec
+# Jamais de secrets ni de réglages personnels
+client_secret*.json
+config.json
+state.json

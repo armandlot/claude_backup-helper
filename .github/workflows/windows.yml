@@ -1,0 +1,35 @@
+name: Windows
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pyinstaller
+      - run: python -m pytest -q -rs
+        env:
+          PYTHONUTF8: "1"
+      - run: pyinstaller --onefile --windowed --name AssistantSauvegarde --paths . backup_helper/__main__.py
+      - name: L'exécutable démarre
+        shell: pwsh
+        run: |
+          $env:BACKUP_HELPER_DATA = "$env:RUNNER_TEMP\data"
+          Start-Process dist\AssistantSauvegarde.exe
+          Start-Sleep 15
+          $p = Get-Process AssistantSauvegarde | Where-Object MainWindowTitle -eq "Assistant de sauvegarde"
+          if (-not $p) { throw "Fenêtre absente" }
+          if (-not (Test-Path "$env:BACKUP_HELPER_DATA\config.json")) { throw "Réglages non créés" }
+          Stop-Process -Name AssistantSauvegarde
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AssistantSauvegarde
+          path: dist/AssistantSauvegarde.exe
+          if-no-files-found: error
