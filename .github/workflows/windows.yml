@@ -52,32 +52,42 @@ jobs:
           name: AssistantSauvegarde
           path: dist/AssistantSauvegarde.exe
           if-no-files-found: error
+  # Publie une release dès que la version de backup_helper/__init__.py est nouvelle.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.ref == 'refs/heads/main' ||
+      github.ref == 'refs/heads/claude/tender-cray-24gzow'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+    concurrency: release
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: AssistantSauvegarde
       - name: Publier la release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
-          sha256sum AssistantSauvegarde.exe | tee SHA256.txt
-          cat > notes.md <<'NOTES'
-          Version de test pour Windows. Télécharge `AssistantSauvegarde.exe` ci-dessous et lance-le : aucune installation.
-
-          L'exécutable n'est pas signé, Windows peut donc afficher un avertissement au premier lancement.
-          Pour un premier essai, scanne un petit dossier et transfère quelques fichiers.
-          Réglages et limites connues : voir le README.
-          NOTES
-          # La release existe déjà si elle a été créée depuis le site GitHub.
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
-            --verify-tag --prerelease --title "Assistant de sauvegarde $TAG" --notes-file notes.md
-          gh release upload "$TAG" AssistantSauvegarde.exe SHA256.txt --clobber
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' backup_helper/__init__.py)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version $version"; exit 1
+          fi
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if grep -qx AssistantSauvegarde.exe <<< "$assets"; then
+            echo "::notice::$tag est déjà publiée : rien à faire."; exit 0
+          fi
+          awk -v h="## $version" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::$version est absente de CHANGELOG.md"; exit 1; }
+          printf '\nTélécharge `AssistantSauvegarde.exe` et lance-le, sans installation. Il n’est pas signé : Windows peut afficher un avertissement.\n' >> notes.md
+          sha256sum AssistantSauvegarde.exe > SHA256.txt
+          # La release peut déjà exister, sans fichiers, si elle a été créée depuis le site GitHub.
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft \
+            --target "$GITHUB_SHA" --prerelease --title "Assistant de sauvegarde $tag" --notes-file notes.md
+          gh release upload "$tag" AssistantSauvegarde.exe SHA256.txt --clobber
+          gh release edit "$tag" --draft=false

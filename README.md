@@ -72,3 +72,9 @@ Google affiche un avertissement « application non validée », normal pour une 
     python -m pytest
 
 Réglages et marquages : `%APPDATA%\BackupHelper`.
+
+### Publier une version
+
+Change `__version__` dans `backup_helper/__init__.py`, ajoute la section correspondante dans `CHANGELOG.md`,
+puis pousse. Si les tests Windows passent, GitHub crée le tag et la release avec l'exécutable. Sans changement de
+version, rien n'est publié.
