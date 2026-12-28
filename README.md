@@ -11,9 +11,9 @@ Google Drive et deux disques durs externes.
 
 ## Installation
 
-Dans l'onglet **Actions** du dépôt, ouvre la dernière exécution verte de « Windows » et télécharge
-**AssistantSauvegarde** (connexion à GitHub nécessaire). Dézippe et lance l'exécutable. Il n'est
-pas signé : Windows peut afficher un avertissement au premier lancement.
+Télécharge `AssistantSauvegarde.exe` depuis la page
+[Releases](https://github.com/armandlot/claude_backup-helper/releases) et lance-le. Il n'est pas signé :
+Windows peut afficher un avertissement au premier lancement.
 
 Ou, avec Python 3.12 ou plus : `python -m backup_helper`. Aucune dépendance à installer.
 

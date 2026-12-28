@@ -33,3 +33,30 @@ jobs:
           name: AssistantSauvegarde
           path: dist/AssistantSauvegarde.exe
           if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AssistantSauvegarde
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum AssistantSauvegarde.exe | tee SHA256.txt
+          cat > notes.md <<'NOTES'
+          Version de test pour Windows. Télécharge `AssistantSauvegarde.exe` ci-dessous et lance-le : aucune installation.
+
+          L'exécutable n'est pas signé, Windows peut donc afficher un avertissement au premier lancement.
+          Pour un premier essai, branche un seul disque et lis la liste des écarts avant de copier.
+          Réglages et limites connues : voir le README.
+          NOTES
+          gh release create "$TAG" AssistantSauvegarde.exe SHA256.txt \
+            --verify-tag --prerelease --title "Assistant de sauvegarde $TAG" --notes-file notes.md
