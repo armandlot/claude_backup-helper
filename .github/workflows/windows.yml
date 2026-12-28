@@ -58,5 +58,7 @@ jobs:
           Pour un premier essai, branche un seul disque et lis la liste des écarts avant de copier.
           Réglages et limites connues : voir le README.
           NOTES
-          gh release create "$TAG" AssistantSauvegarde.exe SHA256.txt \
+          # La release existe déjà si elle a été créée depuis le site GitHub.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
             --verify-tag --prerelease --title "Assistant de sauvegarde $TAG" --notes-file notes.md
+          gh release upload "$TAG" AssistantSauvegarde.exe SHA256.txt --clobber
