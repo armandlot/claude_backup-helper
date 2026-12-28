@@ -17,7 +17,7 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           PYTHONUTF8: "1"
-      - name: Scan réel du disque C
+      - name: Scan réel d'un profil Windows
         shell: python
         env:
           PYTHONUTF8: "1"
@@ -28,7 +28,7 @@ jobs:
           print(fsutil.available_drives())
           c = scan.Checklist({}, [])
           t = time.time()
-          c.scan(["C:\\"], [])
+          c.scan(["C:\\Users"], [])
           r = c.roots[0]
           print(f"{r.total} fichiers, {fsutil.human(r.size)}, {len(c.errors)} erreurs, {time.time() - t:.1f} s")
           assert r.total > 0

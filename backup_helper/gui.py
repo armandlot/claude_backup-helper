@@ -334,6 +334,7 @@ class App(tk.Tk):
             (d for d, _ in fsutil.available_drives()), ""))
         self.refresh_settings()
         self.refresh_cards()
+        self.store.save_config()
 
     @property
     def target_name(self):

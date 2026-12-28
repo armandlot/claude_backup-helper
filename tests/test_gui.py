@@ -45,10 +45,16 @@ def app(tmp_path, monkeypatch):
     for s, p in zip(store.config["supports"], (drive, d1, d2)):
         s["path"] = str(p)
     store.config.update(roots=["Archives"], scan_path=str(pc))
-    try:
-        a = gui.App(store)
-    except tk.TclError as e:
-        pytest.skip(f"pas d'écran : {e}")
+    if os.name != "nt" and not os.environ.get("DISPLAY"):
+        pytest.skip("pas d'écran")
+    for attempt in range(3):  # Tk échoue parfois à se recréer dans un même processus Windows
+        try:
+            a = gui.App(store)
+            break
+        except tk.TclError:
+            if attempt == 2:
+                raise
+            time.sleep(1)
     a.asked, a.pc, a.d1, a.d2, a.drive = asked, pc, d1, d2, drive
     a.geometry("1120x740+0+0")
     pump(a)
