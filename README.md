@@ -1,7 +1,7 @@
 # Assistant de sauvegarde
 
-Utilitaire Windows pour des sauvegardes régulières sur trois supports identiques :
-Google Drive et deux disques durs externes.
+Utilitaire Windows pour des sauvegardes régulières : une cible (par exemple sur Google Drive)
+et autant de disques de sauvegarde que tu veux.
 
 1. **Trier un disque** : choisis un disque ou un dossier à scanner, coche les dossiers ou fichiers à
    garder, puis « Transférer la sélection » pour les ranger dans le bon dossier de la **cible backup**.
@@ -23,7 +23,7 @@ Ou, avec Python 3.12 ou plus : `python -m backup_helper`. Aucune dépendance à 
 2. **Disque ou dossier à scanner** : `C:\`, `D:\`… puis « Scanner ». La cible elle-même est exclue du scan.
 3. Coche dans la colonne « Transférer », procède par petits lots : un lot, une destination. Un dossier
    coché est recopié avec son nom et ses sous-dossiers. La dernière destination est proposée d'office.
-4. Dans l'onglet Réglages, choisis les disques 1 et 2 pour la synchronisation. Chacun est reconnu à son
+4. Dans l'onglet Réglages, ajoute tes disques de sauvegarde externes (pas les disques à trier). Chacun est reconnu à son
    numéro de série, même si sa lettre change.
 
 Si la cible contient aussi autre chose que tes archives (tout `Mon Drive`, par exemple), indique les
@@ -44,7 +44,8 @@ dossiers concernés dans « Se limiter à ces dossiers de la cible ».
 - « Sauvegardé » signifie qu'un fichier de même nom, taille et date existe dans la cible, qu'il vient d'y être
   transféré, ou que tu l'as marqué ainsi. Un fichier modifié ensuite revient « À traiter ».
 - Au transfert, un fichier de même nom mais de contenu différent n'est jamais remplacé sans te le demander.
-- Le scan ignore Windows, les programmes, `node_modules` et `AppData`. Certaines données peuvent se
+- Le scan passe les noms listés dans les Réglages (au départ : Windows, programmes, `AppData`…), que tu peux
+  modifier. Certaines données peuvent se
   trouver dans `AppData` (sauvegardes de jeux, profils de messagerie) : pense à les archiver à part.
 
 ## Google Docs, Sheets et Slides (facultatif)

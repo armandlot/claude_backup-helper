@@ -208,38 +208,37 @@ class App(tk.Tk):
 
     def _build_settings(self):
         f = self._tab("3. Réglages")
-        ttk.Label(f, text="Supports", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(f, text="La cible backup contient tous tes fichiers rangés, par exemple un dossier de ton Google Drive (G:). "
-                          "Les disques durs en reçoivent la copie.",
+        head = ttk.Frame(f)
+        head.pack(fill="x")
+        ttk.Label(head, text="Cible et disques de sauvegarde", style="Title.TLabel").pack(side="left")
+        self._button(head, "Ajouter un disque de sauvegarde…", self.add_support, side="right")
+        ttk.Label(f, text="La cible backup contient tous tes fichiers rangés. Les disques de sauvegarde en reçoivent une copie : "
+                          "n'y mets pas les disques à trier.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
-        grid = ttk.Frame(f)
-        grid.pack(fill="x")
-        grid.columnconfigure(1, weight=1)
-        self.path_labels = []
-        for i, s in enumerate(self.store.config["supports"]):
-            ttk.Label(grid, text=label_of(i, s)).grid(row=i, column=0, sticky="w", padx=(0, 14), pady=3)
-            lab = ttk.Label(grid, background=CARD, padding=(8, 5))
-            lab.grid(row=i, column=1, sticky="ew", pady=3)
-            self.path_labels.append(lab)
-            b = ttk.Button(grid, text="Choisir…", command=lambda i=i: self.pick_support(i))
-            b.grid(row=i, column=2, padx=(8, 0))
-            self.job_buttons.append(b)
+        self.support_grid = ttk.Frame(f)
+        self.support_grid.pack(fill="x")
+        self.support_grid.columnconfigure(1, weight=1)
+        self.support_buttons: list[ttk.Button] = []
         lists = ttk.Frame(f)
         lists.pack(fill="both", expand=True, pady=(14, 0))
         self.lists = {}
         for col, (key, title, hint, add) in enumerate((
-                ("roots", "Se limiter à ces dossiers de la cible", "Facultatif. Liste vide : toute la cible.", self.add_root),
-                ("ignored", "Dossiers toujours ignorés", "Jamais proposés pendant le tri.", self.add_ignored))):
+                ("roots", "Dossiers de la cible", "Se limiter à ceux-ci. Vide : toute la cible.", self.add_root),
+                ("ignored", "Dossiers ignorés", "Jamais proposés pendant le tri.", self.add_ignored),
+                ("scan_skip", "Noms exclus du tri", "« \\Nom » : seulement à la racine.",
+                 lambda: self.add_name("scan_skip")),
+                ("always_skip", "Noms exclus partout", "Tri et synchronisation. « * » admis.",
+                 lambda: self.add_name("always_skip")))):
             lists.columnconfigure(col, weight=1, uniform="l")
             box = ttk.Frame(lists)
             box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 10, 0))
             ttk.Label(box, text=title, style="Title.TLabel").pack(anchor="w")
-            ttk.Label(box, text=hint, style="Muted.TLabel").pack(anchor="w")
+            ttk.Label(box, text=hint, style="Muted.TLabel", font=("Segoe UI", 9)).pack(anchor="w")
             btns = ttk.Frame(box)
             btns.pack(side="bottom", fill="x", pady=(6, 0))
             self._button(btns, "Ajouter…", add)
             self._button(btns, "Retirer", lambda k=key: self.remove_item(k))
-            lb = tk.Listbox(box, height=6, relief="flat", highlightthickness=1, highlightbackground=LINE,
+            lb = tk.Listbox(box, height=6, width=10, relief="flat", highlightthickness=1, highlightbackground=LINE,
                             bg=CARD, fg=INK, font=("Segoe UI", 10), selectbackground="#d6e2f5",
                             selectforeground=INK, exportselection=False)
             lb.pack(fill="both", expand=True, pady=(6, 0))
@@ -260,7 +259,7 @@ class App(tk.Tk):
         self.busy = True
         self.live = live
         self.cancel.clear()
-        for b in self.job_buttons:
+        for b in self.job_buttons + self.support_buttons:
             b.configure(state="disabled")
         self.stop.configure(state="normal")
         self.bar.start(12)
@@ -306,7 +305,7 @@ class App(tk.Tk):
             self.busy = False
             self.bar.stop()
             self.stop.configure(state="disabled")
-            for b in self.job_buttons:
+            for b in self.job_buttons + self.support_buttons:
                 b.configure(state="normal")
             self.refresh_cards()
             if self.closing:
@@ -344,6 +343,10 @@ class App(tk.Tk):
         """Dossiers concernés, relatifs à la cible ; toute la cible par défaut."""
         return list(self.store.config["roots"]) or [""]
 
+    def name_filter(self, scanning=False):
+        c = self.store.config
+        return fsutil.NameFilter(c["always_skip"], c["scan_skip"] if scanning else [])
+
     def locate_all(self) -> dict[str, str]:
         out = {}
         for s in self.store.config["supports"]:
@@ -360,6 +363,8 @@ class App(tk.Tk):
             foreground=INK if self.target_name in self.bases else BAD)
         for w in self.cards.winfo_children():
             w.destroy()
+        for i in range(self.cards.grid_size()[0]):
+            self.cards.columnconfigure(i, weight=0, uniform="")
         for i, s in enumerate(self.store.config["supports"]):
             self.cards.columnconfigure(i, weight=1, uniform="c")
             card = ttk.Frame(self.cards, style="Card.TFrame", padding=12)
@@ -419,23 +424,31 @@ class App(tk.Tk):
             return
         self.refresh_cards()
         target = self.bases.get(self.target_name)
+        if target and fsutil.is_inside(path, target):
+            messagebox.showinfo("Scan", f"{path}\n\nCet emplacement est dans ta cible backup ({target}). Choisis un autre "
+                                        "disque ou dossier à trier, ou change la cible.")
+            return
+        for s in list(self.store.config["supports"][1:]):
+            base = self.bases.get(s["name"])
+            if base and fsutil.is_inside(path, base):
+                if not messagebox.askyesno(
+                        "Disque réglé comme sauvegarde", f"Dans les réglages, « {s['name']} » est placé sur {base}. "
+                        "C'est donc un disque qui reçoit une copie de la cible, pas un disque à trier.\n\n"
+                        f"Le retirer des disques de sauvegarde et scanner {path} ?\nAucun fichier n'est touché."):
+                    return
+                self.remove_support(s)
         exclude = list(self.bases.values())
-        for base in exclude:
-            if fsutil.is_inside(path, base):
-                messagebox.showinfo("Scan", f"{path}\n\nCet emplacement fait partie de {base}, qui sert déjà de cible "
-                                            "ou de disque de sauvegarde. Choisis un autre disque ou dossier.")
-                return
         if target is None and not messagebox.askyesno(
                 "Pas de cible", "La cible backup n'est pas choisie ou pas accessible : les fichiers déjà sauvegardés "
                                 "ne pourront pas être reconnus.\n\nScanner quand même ?"):
             return
         self.store.config["scan_path"] = path
         self.store.save_config()
-        roots = self.roots()
+        roots, skip, scan_skip = self.roots(), self.name_filter(), self.name_filter(scanning=True)
 
         def work(p):
-            known = sync.index(sync.list_tree(target, roots, True, self.cancel, p)) if target else None
-            self.checklist.scan([path], exclude, self.cancel, p, known)
+            known = sync.index(sync.list_tree(target, roots, True, self.cancel, p, skip)) if target else None
+            self.checklist.scan([path], exclude, self.cancel, p, known, scan_skip)
 
         self.checklist.roots = []
         self.fill_checklist()
@@ -690,19 +703,19 @@ class App(tk.Tk):
             return
         targets = {s["name"]: self.bases[s["name"]] for s in supports[1:] if s["name"] in self.bases}
         if not targets:
-            messagebox.showinfo("Disques", "Aucun disque dur configuré n'est branché.")
+            messagebox.showinfo("Disques", "Aucun disque de sauvegarde n'est branché. Ajoute-les dans les réglages si besoin.")
             return
-        roots, deep = self.roots(), self.deep.get()
+        roots, deep, skip = self.roots(), self.deep.get(), self.name_filter()
         client = self.google if self.google and self.google.alive else None
         base, identical = self.bases[ref_name], self.store.state["identical"]
 
         def work(p):
             if client:
                 client.reset()
-            ref = sync.list_tree(base, roots, True, self.cancel, p)
+            ref = sync.list_tree(base, roots, True, self.cancel, p, skip)
             reports = {}
             for name, path in targets.items():
-                tree = sync.list_tree(path, roots, False, self.cancel, p)
+                tree = sync.list_tree(path, roots, False, self.cancel, p, skip)
                 reports[name] = sync.compare(ref, tree, name, identical, deep, client, self.cancel, p)
                 reports[name].errors[:0] = ref.errors
             return ref, reports
@@ -729,7 +742,7 @@ class App(tk.Tk):
         if absent:
             text += f" Non vérifié : {', '.join(absent)}."
         if not absent and all(r.complete for r in self.reports.values()):
-            text = "✔ Les 3 supports sont complets et synchronisés. " + text
+            text = f"✔ La cible et {number(len(self.reports))} disque(s) de sauvegarde sont complets et synchronisés. " + text
         self.sync_info.configure(text=text)
 
     def fill_diff(self):
@@ -850,8 +863,21 @@ class App(tk.Tk):
     # --- réglages ----------------------------------------------------------
     def refresh_settings(self):
         c = self.store.config
-        for lab, s in zip(self.path_labels, c["supports"]):
-            lab.configure(text=s["path"] or "Non choisi")
+        for w in self.support_grid.winfo_children():
+            w.destroy()
+        self.support_buttons = []
+        for i, s in enumerate(c["supports"]):
+            ttk.Label(self.support_grid, text=label_of(i, s)).grid(row=i, column=0, sticky="w", padx=(0, 14), pady=3)
+            ttk.Label(self.support_grid, text=s["path"] or "Non choisi", background=CARD, padding=(8, 5)).grid(
+                row=i, column=1, sticky="ew", pady=3)
+            actions = [("Choisir…", lambda i=i: self.pick_support(i))]
+            if i:
+                actions.append(("Retirer", lambda i=i: self.ask_remove_support(i)))
+            for col, (text, command) in enumerate(actions, 2):
+                b = ttk.Button(self.support_grid, text=text, command=command,
+                               state="disabled" if self.busy else "normal")
+                b.grid(row=i, column=col, padx=(8, 0))
+                self.support_buttons.append(b)
         for key, lb in self.lists.items():
             lb.delete(0, "end")
             for item in c[key] or []:
@@ -889,6 +915,11 @@ class App(tk.Tk):
                         "Même disque", f"Ce dossier est sur le même disque que « {label_of(j, s)} » : une panne "
                                        "détruirait les deux copies.\n\nLe choisir quand même ?", default="no"):
                     return
+        if i and fsutil.on_system_drive(p) and not messagebox.askyesno(
+                "Disque de Windows", f"{p} est sur le disque de Windows, pas sur un disque externe. Un disque de sauvegarde "
+                                     "reçoit une copie de la cible ; pour trier ce disque, utilise plutôt l'onglet 1.\n\n"
+                                     "Le choisir quand même ?", default="no"):
+            return
         supports[i].update(path=p, serial=serial)
         self.store.state["last_ok"].pop(supports[i]["name"], None)
         # Les comparaisons mémorisées ne valent que pour l'ancien emplacement.
@@ -897,6 +928,37 @@ class App(tk.Tk):
         if i == 0:
             self._forget_scan()
         self._changed()
+
+    def add_support(self):
+        supports = self.store.config["supports"]
+        name = (simpledialog.askstring("Disque de sauvegarde", "Nom de ce disque :", parent=self) or "").strip()
+        if not name:
+            return
+        if name.casefold() in {label_of(i, s).casefold() for i, s in enumerate(supports)} | {supports[0]["name"].casefold()}:
+            messagebox.showerror("Disque de sauvegarde", "Ce nom est déjà pris.")
+            return
+        supports.append({"name": name, "path": "", "serial": None})
+        self._changed()
+        self.pick_support(len(supports) - 1)
+
+    def ask_remove_support(self, i):
+        s = self.store.config["supports"][i]
+        if messagebox.askyesno("Retirer ?", f"Retirer « {s['name']} » des disques de sauvegarde ?\nAucun fichier n'est touché."):
+            self.remove_support(s)
+
+    def remove_support(self, support):
+        self.store.config["supports"].remove(support)
+        self.store.state["last_ok"].pop(support["name"], None)
+        self.store.state["identical"].clear()
+        self.store.save_state()
+        self._changed()
+
+    def add_name(self, key):
+        name = (simpledialog.askstring("Nom à exclure", "Nom de fichier ou de dossier (« * » admis) :", parent=self) or "").strip()
+        names = self.store.config[key]
+        if name and name.casefold() not in {n.casefold() for n in names}:
+            names.append(name)
+            self._changed()
 
     def add_root(self):
         ref = self.store.config["supports"][0]["path"]
@@ -992,10 +1054,10 @@ class DestinationDialog(tk.Toplevel):
         if len(kids) != 1 or kids[0] in self.rels:
             return
         self.tree.delete(kids[0])
-        rel = self.rels[iid]
+        rel, skip = self.rels[iid], self.app.name_filter()
         try:
             with os.scandir(fsutil.lp(os.path.join(self.target, rel))) as it:
-                names = [e.name for e in it if e.is_dir() and not fsutil.is_junk(e.name) and not fsutil.is_link(e)]
+                names = [e.name for e in it if e.is_dir() and not skip(e.name) and not fsutil.is_link(e)]
         except OSError as e:
             messagebox.showerror("Dossier illisible", e.strerror or str(e), parent=self)
             return

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ctypes
+import fnmatch
 import hashlib
 import os
+import re
 import shutil
 import string
 import sys
@@ -13,9 +15,6 @@ WINDOWS = sys.platform == "win32"
 CHUNK = 1024 * 1024
 PART_SUFFIX = ".bhpart"
 
-# Fichiers techniques, sans intérêt pour une sauvegarde.
-JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "$recycle.bin", "system volume information",
-              ".tmp.drivedownload", ".tmp.driveupload"}
 MTIME_TOLERANCE_NS = 2_000_000_000  # exFAT/FAT arrondissent à 2 secondes
 
 
@@ -52,9 +51,34 @@ def is_inside(path: str, parent: str) -> bool:
     return p == q or p.startswith(q.rstrip(os.sep) + os.sep)
 
 
-def is_junk(name: str) -> bool:
-    low = name.lower()
-    return low in JUNK_NAMES or low.endswith(PART_SUFFIX) or low.startswith("~$")
+class NameFilter:
+    """Noms à passer, d'après les listes des réglages.
+
+    `*` et `?` sont admis. Un nom précédé de `\\` ne vaut qu'à la racine d'un disque.
+    Les fichiers de copie en cours de l'outil sont toujours passés.
+    """
+
+    def __init__(self, *lists):
+        names = [n.strip().casefold() for names in lists for n in names if n.strip().strip("\\/")]
+        self._root = self._compile([n[1:] for n in names if n[0] in "\\/"])
+        self._any = self._compile([n for n in names if n[0] not in "\\/"] + ["*" + PART_SUFFIX])
+
+    @staticmethod
+    def _compile(names):
+        plain = {n for n in names if not set(n) & set("*?")}
+        # `[` est un caractère ordinaire dans un nom de fichier.
+        globs = [fnmatch.translate(n.replace("[", "[[]")) for n in names if n not in plain]
+        return plain, re.compile("|".join(globs) or r"(?!)")
+
+    def __call__(self, name: str, at_drive_root: bool = False) -> bool:
+        low = name.casefold()
+        plain, globs = self._any
+        if low in plain or globs.match(low):
+            return True
+        if not at_drive_root:
+            return False
+        plain, globs = self._root
+        return low in plain or bool(globs.match(low))
 
 
 def is_link(entry: os.DirEntry) -> bool:
@@ -171,6 +195,12 @@ def drive_root(path: str) -> str:
 
 def volume_serial(path: str):
     return _volume_info(drive_root(path))[0]
+
+
+def on_system_drive(path: str) -> bool:
+    """Vrai si le dossier est sur le disque de Windows (d'après Windows lui-même)."""
+    system = os.environ.get("SystemDrive")
+    return bool(WINDOWS and system and path_key(drive_root(path)) == path_key(system + os.sep))
 
 
 def drive_letters() -> list[str]:

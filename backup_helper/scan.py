@@ -9,23 +9,7 @@ from datetime import datetime
 
 from . import fsutil
 
-# À la racine d'un disque : système et programmes.
-SYSTEM_AT_ROOT = {
-    "windows", "windows.old", "program files", "program files (x86)", "programdata",
-    "recovery", "perflogs", "msocache", "$winreagent", "$windows.~bt", "$windows.~ws",
-    "$sysreset", "config.msi", "pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log.tmp",
-}
-# Partout : données techniques qui se régénèrent.
-SYSTEM_ANYWHERE = {"appdata", "node_modules", "__pycache__"}
-
 TODO, PARTIAL, DONE, IGNORED = "todo", "partial", "done", "ignored"
-
-
-def is_system(name: str, parent: str) -> bool:
-    low = name.lower()
-    if low in SYSTEM_ANYWHERE or low.startswith("ntuser."):
-        return True
-    return low in SYSTEM_AT_ROOT and os.path.dirname(parent) == parent
 
 
 def file_id(name: str, size: int, mtime_ns: int) -> str:
@@ -98,7 +82,9 @@ class Checklist:
         self.known: dict = {}   # contenu de la cible : (nom, taille) -> dates
 
     # -- scan
-    def scan(self, roots: list[str], exclude: list[str], cancel=None, progress=None, known=None) -> None:
+    def scan(self, roots: list[str], exclude: list[str], cancel=None, progress=None, known=None,
+             skip=None) -> None:
+        skip = skip or fsutil.NameFilter()
         kept: list[str] = []
         for r in sorted({os.path.abspath(r) for r in roots}, key=len):
             if not any(fsutil.is_inside(r, k) for k in kept):
@@ -129,9 +115,10 @@ class Checklist:
                 except OSError as e:
                     errors.append(f"{node.path} : {e.strerror or e}")
                     continue
+                at_root = os.path.dirname(node.path) == node.path
                 for e in entries:
                     try:
-                        if is_system(e.name, node.path) or fsutil.is_junk(e.name) or fsutil.is_link(e):
+                        if skip(e.name, at_root) or fsutil.is_link(e):
                             continue
                         if e.is_dir(follow_symlinks=False):
                             full = os.path.join(node.path, e.name)

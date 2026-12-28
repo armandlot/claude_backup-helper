@@ -1,5 +1,12 @@
 # Versions
 
+## 0.3.0
+
+- Un disque réglé par erreur comme disque de sauvegarde bloquait son propre scan avec un message
+  incompréhensible. L'outil explique maintenant la situation et propose de le retirer.
+- Disques de sauvegarde ajoutables et retirables dans les réglages, en nombre libre.
+- Noms de dossiers et de fichiers exclus visibles et modifiables dans les réglages.
+
 ## 0.2.1
 
 - Le nom de l'exécutable contient le numéro de version. L'application est identique à la 0.2.0.

@@ -19,14 +19,20 @@ def data_dir() -> str:
 
 DEFAULT_CONFIG = {
     # Le premier support est la cible : c'est là que tous les fichiers sont rangés.
-    "supports": [
-        {"name": "Google Drive", "path": "", "serial": None},
-        {"name": "Disque dur 1", "path": "", "serial": None},
-        {"name": "Disque dur 2", "path": "", "serial": None},
-    ],
+    # Les suivants, ajoutés dans les réglages, en reçoivent la copie.
+    "supports": [{"name": "Cible backup", "path": "", "serial": None}],
     "roots": [],          # limite à certains dossiers de la cible ; vide : toute la cible
     "scan_path": "",      # dernier disque ou dossier scanné
     "ignored": [],        # dossiers du PC à toujours ignorer
+    # Listes de départ, modifiables dans les réglages (voir fsutil.NameFilter).
+    "scan_skip": [
+        "\\Windows", "\\Windows.old", "\\Program Files", "\\Program Files (x86)", "\\ProgramData",
+        "\\Recovery", "\\PerfLogs", "\\MSOCache", "\\Config.Msi", "\\$WinREAgent", "\\$Windows.~*",
+        "\\$SysReset", "\\pagefile.sys", "\\hiberfil.sys", "\\swapfile.sys", "\\DumpStack.log*",
+        "AppData", "NTUSER.*", "node_modules", "__pycache__"],
+    "always_skip": [
+        "Thumbs.db", "desktop.ini", ".DS_Store", "~$*", "$RECYCLE.BIN", "System Volume Information",
+        ".tmp.drivedownload", ".tmp.driveupload"],
     "google_client": "",  # chemin du JSON téléchargé depuis Google Cloud
 }
 DEFAULT_STATE = {

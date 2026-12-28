@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from backup_helper import fsutil, google, scan, sync, transfer
-from backup_helper.store import Store
+from backup_helper.store import DEFAULT_CONFIG, Store
 
 R = "Archives"
+SKIP = fsutil.NameFilter(DEFAULT_CONFIG["always_skip"], DEFAULT_CONFIG["scan_skip"])
 
 
 def put(base, rel, data="x", t=1_700_000_000):
@@ -258,7 +259,7 @@ def pc(tmp_path):
 
 def scanned(pc, marks, ignored, known=None):
     cl = scan.Checklist(marks, ignored)
-    cl.scan([str(pc), str(pc / "Docs")], [str(pc / "Cible")], known=known)
+    cl.scan([str(pc), str(pc / "Docs")], [str(pc / "Cible")], known=known, skip=SKIP)
     return cl
 
 
@@ -374,9 +375,23 @@ def test_whole_target_without_root_list(two):
     ref, d = two
     put(ref, "a.txt")
     put(ref, "System Volume Information/x")
-    rep = sync.compare(sync.list_tree(str(ref), [""], True), sync.list_tree(str(d), [""], False), "D1", {})
+    rep = sync.compare(sync.list_tree(str(ref), [""], True, skip=SKIP), sync.list_tree(str(d), [""], False), "D1", {})
     assert [a.rel for a in rep.actions] == ["a.txt"]
     assert sync.execute(rep.actions) == (1, [])
+
+
+def test_name_filter():
+    f = fsutil.NameFilter(["\\Windows", "~$*", "a[1].txt", "*[x]*", " ", "\\"])
+    assert f("windows", True) and not f("Windows")
+    assert f("~$doc.docx") and f("A[1].TXT") and not f("a1.txt") and f("b[X].c") and not f("x")
+    assert f("copie" + fsutil.PART_SUFFIX) and fsutil.NameFilter()("c" + fsutil.PART_SUFFIX)
+    assert not f("doc") and not f("", True)
+
+
+def test_nothing_is_skipped_beyond_the_settings(pc):
+    cl = scan.Checklist({}, [])
+    cl.scan([str(pc)], [])
+    assert {os.path.basename(c.path) for c in cl.roots[0].children} == {"Docs", "Jeux", "AppData", "Cible"}
 
 
 def test_store_keeps_corrupt_file(tmp_path):

@@ -42,8 +42,8 @@ def app(tmp_path, monkeypatch):
     put(pc, "Documents/Notes/idée.txt", "pas archivé")
     put(pc, "Jeux/partie.sav")
     store = Store(str(tmp_path / "cfg"))
-    for s, p in zip(store.config["supports"], (drive, d1, d2)):
-        s["path"] = str(p)
+    store.config["supports"] = [{"name": n, "path": str(p), "serial": None} for n, p in (
+        ("Google Drive", drive), ("Disque dur 1", d1), ("Disque dur 2", d2))]
     store.config.update(roots=["Archives"], scan_path=str(pc))
     if os.name != "nt" and not os.environ.get("DISPLAY"):
         pytest.skip("pas d'écran")
@@ -119,6 +119,36 @@ def test_scan_disk_holding_the_target(app):
     pump(app)
     names = {os.path.basename(c.path) for c in app.checklist.roots[0].children}
     assert "PC" in names and not names & {"Mon Drive", "Disque1", "Disque2"}
+
+
+def test_disk_wrongly_set_as_backup_can_be_scanned(app, monkeypatch):
+    """Cas réel : le disque à trier était enregistré comme disque de sauvegarde."""
+    app.store.config["supports"][1]["path"] = str(app.pc)
+    app.source.set(str(app.pc))
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: app.asked.append(a) or False)
+    app.start_scan()
+    assert "« Disque dur 1 »" in app.asked[-1][1] and not app.busy
+    assert len(app.store.config["supports"]) == 3
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
+    app.start_scan()
+    pump(app)
+    assert app.checklist.roots[0].total == 3
+    assert [s["name"] for s in Store(app.store.dir).config["supports"]] == ["Google Drive", "Disque dur 2"]
+
+
+def test_settings_are_editable(app, monkeypatch, tmp_path):
+    (tmp_path / "Disque3").mkdir()
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: "Coffre")
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **k: str(tmp_path / "Disque3"))
+    app.add_support()
+    assert app.store.config["supports"][-1]["path"] == str(tmp_path / "Disque3") and "Coffre" in app.bases
+    app.ask_remove_support(3)
+    assert "Coffre" not in app.bases
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: "Jeux")
+    app.add_name("scan_skip")
+    app.start_scan()
+    pump(app)
+    assert app.checklist.roots[0].total == 2
 
 
 def test_scan_never_fails_silently(app):

@@ -87,7 +87,9 @@ class Report:
         return not self.errors and not self.unverified and all(a.kind == EXTRA for a in self.actions)
 
 
-def list_tree(base: str, roots: list[str], must_exist: bool, cancel=None, progress=None) -> Tree:
+def list_tree(base: str, roots: list[str], must_exist: bool, cancel=None, progress=None,
+              skip=None) -> Tree:
+    skip = skip or fsutil.NameFilter()
     tree = Tree(base)
     for root in roots:
         top = os.path.join(base, root)
@@ -111,7 +113,7 @@ def list_tree(base: str, roots: list[str], must_exist: bool, cancel=None, progre
             for e in entries:
                 rel = os.path.join(rel_dir, e.name)
                 try:
-                    if fsutil.is_junk(e.name):
+                    if skip(e.name):
                         continue
                     if fsutil.is_link(e):
                         tree.errors.append(f"{tree.abs(rel)} : lien non suivi, contenu non vérifié")
