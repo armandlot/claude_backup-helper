@@ -1,5 +1,11 @@
 # Versions
 
+## 0.4.0
+
+- Onglet 1, à la souris : un clic sur un dossier le déplie ou le replie, un clic sur un fichier le coche ou
+  le décoche.
+- Un double clic ouvre le dossier dans l'Explorateur, ou l'emplacement du fichier avec celui-ci sélectionné.
+
 ## 0.3.0
 
 - Un disque réglé par erreur comme disque de sauvegarde bloquait son propre scan avec un message

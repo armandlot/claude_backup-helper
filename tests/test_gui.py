@@ -151,6 +151,49 @@ def test_settings_are_editable(app, monkeypatch, tmp_path):
     assert app.checklist.roots[0].total == 2
 
 
+def test_mouse(app, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app, "show_in_explorer", lambda n, f=None: opened.append(f or os.path.basename(n.path)))
+    app.start_scan()
+    pump(app)
+    clock = [10_000]
+
+    def click(name, times=1, column="#0"):
+        iid = next(i for i, (n, f) in app.lines.items() if (f or os.path.basename(n.path)) == name)
+        app.tree.see(iid)
+        app.update()
+        x, y, w, h = app.tree.bbox(iid, column)
+        x, y = x + (w // 2 if column != "#0" else 150), y + h // 2
+        clock[0] += 5000  # assez loin du clic précédent pour ne pas former un double clic
+        for _ in range(times):
+            clock[0] += 50
+            app.tree.event_generate("<ButtonPress-1>", x=x, y=y, time=clock[0])
+            app.tree.event_generate("<ButtonRelease-1>", x=x, y=y, time=clock[0] + 10)
+        app.update()
+        return iid
+    docs = click("Documents")
+    assert app.tree.item(docs, "open")
+    click("Documents")
+    assert not app.tree.item(docs, "open") and not opened
+    click("Documents", 2)  # ouvre l'Explorateur sans changer le dépliage
+    assert opened == ["Documents"] and not app.tree.item(docs, "open")
+    click("Documents")
+    click("Notes")
+    root = app.checklist.roots[0]
+    iid = click("idée.txt")
+    assert root.n_picked == 1 and app.tree.focus() == iid and app.tree.selection() == (iid,)
+    click("idée.txt", 2)  # la coche ne bouge pas
+    assert opened == ["Documents", "idée.txt"] and root.n_picked == 1
+    click("idée.txt", 3)
+    assert len(opened) == 3 and root.n_picked == 1
+    click("idée.txt")
+    assert root.n_picked == 0
+    click("Documents", column="#1")  # la case d'un dossier coche, sans déplier ni ouvrir
+    assert root.n_picked == 1 and app.tree.item(docs, "open")
+    click("Documents", 2, column="#1")
+    assert root.n_picked == 1 and len(opened) == 3
+
+
 def test_scan_never_fails_silently(app):
     for bad in ("", "Z:/absent", str(app.drive / "Archives")):
         app.asked.clear()

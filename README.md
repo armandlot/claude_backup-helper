@@ -23,6 +23,7 @@ Ou, avec Python 3.12 ou plus : `python -m backup_helper`. Aucune dépendance à 
 2. **Disque ou dossier à scanner** : `C:\`, `D:\`… puis « Scanner ». La cible elle-même est exclue du scan.
 3. Coche dans la colonne « Transférer », procède par petits lots : un lot, une destination. Un dossier
    coché est recopié avec son nom et ses sous-dossiers. La dernière destination est proposée d'office.
+   Un clic déplie un dossier ou coche un fichier ; un double clic l'ouvre dans l'Explorateur.
 4. Dans l'onglet Réglages, ajoute tes disques de sauvegarde externes (pas les disques à trier). Chacun est reconnu à son
    numéro de série, même si sa lettre change.
 

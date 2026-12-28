@@ -172,6 +172,9 @@ class App(tk.Tk):
         ttk.Label(bar, text="Afficher").pack(side="right", padx=6)
         self.check_info = ttk.Label(f, text=NO_SCAN, wraplength=1040)
         self.check_info.pack(anchor="w", pady=(10, 0))
+        ttk.Label(f, text="Clic sur un dossier : déplier ou replier. Clic sur un fichier : cocher ou décocher. "
+                          "Double clic : ouvrir dans l'Explorateur.", style="Muted.TLabel",
+                  font=("Segoe UI", 9)).pack(side="bottom", anchor="w", pady=(6, 0))
         self.tree = self._table(f, [
             ("pick", "Transférer", 90, "center"), ("state", "État", 170, "w"),
             ("total", "Fichiers", 80, "e"), ("size", "Taille", 90, "e"),
@@ -179,7 +182,12 @@ class App(tk.Tk):
         for tag, color in ((scan.DONE, GOOD), (scan.PARTIAL, WARN), (scan.IGNORED, MUTED)):
             self.tree.tag_configure(tag, foreground=color)
         self.tree.bind("<<TreeviewOpen>>", lambda e: self._expand(self.tree.focus()))
-        self.tree.bind("<ButtonRelease-1>", self._tree_click)
+        self.tree.bind("<ButtonPress-1>", self._tree_press)
+        self.tree.bind("<ButtonRelease-1>", self._tree_release)
+        self.tree.bind("<Double-Button-1>", self._tree_double)
+        self.tree.bind("<Triple-Button-1>", lambda e: "break")
+        self._pressed = ""  # ligne où le clic en cours a commencé
+        self._undo = None   # annule le simple clic si un second suit
         self.tree.bind("<space>", lambda e: self.toggle_pick(self.tree.focus()) or "break")
         # ligne -> (dossier, nom du fichier ou None)
         self.lines: dict[str, tuple] = {}
@@ -551,9 +559,52 @@ class App(tk.Tk):
             self.tree.insert(iid, "end", text=f"  … et {number(len(files) - MAX_ROWS)} autres fichiers "
                                               "(cocher le dossier les inclut)")
 
-    def _tree_click(self, event):
-        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
-            self.toggle_pick(self.tree.identify_row(event.y))
+    def _zone(self, event):
+        """(ligne, zone) sous la souris ; zone : « box », « arrow », « name » ou vide."""
+        iid = self.tree.identify_row(event.y)
+        region = self.tree.identify_region(event.x, event.y)
+        if iid not in self.lines or region not in ("tree", "cell"):
+            return "", ""
+        if self.tree.identify_column(event.x) == "#1":
+            return iid, "box"
+        return iid, "arrow" if "indicator" in self.tree.identify_element(event.x, event.y) else "name"
+
+    def _tree_press(self, event):
+        self._pressed = self._zone(event)[0]
+        self._undo = None
+
+    def _tree_release(self, event):
+        iid, zone = self._zone(event)
+        if not iid or iid != self._pressed or zone == "arrow":  # la flèche est gérée par Tk
+            return
+        self._pressed = ""
+        if zone == "box" or self.lines[iid][1] is not None:
+            self.toggle_pick(iid)
+            if zone == "name":
+                self._undo = lambda: self.toggle_pick(iid)
+        else:
+            self._toggle_open(iid)
+            self._undo = lambda: self._toggle_open(iid)
+
+    def _tree_double(self, event):
+        iid, zone = self._zone(event)
+        if zone == "arrow":
+            return None
+        if zone == "box":  # deux clics rapides : cocher puis décocher
+            self._pressed = iid
+        elif iid:
+            self._pressed = ""
+            if self._undo:
+                self._undo()
+            self._undo = None
+            self.show_in_explorer(*self.lines[iid])
+        return "break"
+
+    def _toggle_open(self, iid):
+        opening = not self.tree.item(iid, "open")
+        self.tree.item(iid, open=opening)
+        if opening:
+            self._expand(iid)
 
     def toggle_pick(self, iid):
         if self.busy or iid not in self.lines:
@@ -613,14 +664,22 @@ class App(tk.Tk):
             self.start_scan()
 
     def open_folder(self):
-        if (line := self._selected()) is None:
+        if (line := self._selected()) is not None:
+            self.show_in_explorer(*line)
+
+    def show_in_explorer(self, node, name=None):
+        """Ouvre un dossier, ou l'emplacement d'un fichier avec celui-ci sélectionné."""
+        path = node.path if name is None else os.path.join(node.path, name)
+        if not os.path.exists(fsutil.lp(path)):
+            messagebox.showerror("Ouverture", f"{path}\n\nCet élément n'existe plus. Relance un scan.")
             return
-        path = line[0].path
         try:
-            if fsutil.WINDOWS:
+            if fsutil.WINDOWS and name is not None:
+                subprocess.Popen(f'explorer /select,"{path}"')
+            elif fsutil.WINDOWS:
                 os.startfile(path)
             else:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", node.path])
         except OSError as e:
             messagebox.showerror("Ouverture", f"{path}\n{e.strerror or e}")
 
