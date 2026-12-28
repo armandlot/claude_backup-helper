@@ -14,7 +14,9 @@ CHUNK = 1024 * 1024
 PART_SUFFIX = ".bhpart"
 
 # Fichiers techniques, sans intérêt pour une sauvegarde.
-JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store"}
+JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store", "$recycle.bin", "system volume information",
+              ".tmp.drivedownload", ".tmp.driveupload"}
+MTIME_TOLERANCE_NS = 2_000_000_000  # exFAT/FAT arrondissent à 2 secondes
 
 
 class Cancelled(Exception):
@@ -178,14 +180,17 @@ def drive_letters() -> list[str]:
     return [f"{c}:\\" for i, c in enumerate(string.ascii_uppercase) if mask >> i & 1]
 
 
-def default_scan_roots() -> list[str]:
-    """Disques fixes, sans le disque virtuel de Google Drive."""
+def available_drives() -> list[tuple[str, str]]:
+    """(chemin, nom) des disques lisibles, hors lecteurs CD."""
     if not WINDOWS:
-        return [os.path.expanduser("~")]
-    fixed = 3
-    return [d for d in drive_letters()
-            if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(d)) == fixed
-            and "google drive" not in _volume_info(d)[1].lower()]
+        return [(os.path.expanduser("~"), "")]
+    cdrom, out = 5, []
+    for d in drive_letters():
+        if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(d)) != cdrom:
+            serial, label = _volume_info(d)
+            if serial:
+                out.append((d, label))
+    return out
 
 
 def locate(path: str, serial: str | None) -> str | None:
@@ -204,3 +209,11 @@ def locate(path: str, serial: str | None) -> str | None:
             candidate = root.rstrip("\\") + tail
             return candidate if os.path.isdir(lp(candidate)) else None
     return None
+
+
+def human(n: float) -> str:
+    for unit in ("o", "Ko", "Mo", "Go"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit in ("o", "Ko") else f"{n:.1f} {unit}".replace(".", ",")
+        n /= 1024
+    return f"{n:.1f} To".replace(".", ",")

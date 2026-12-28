@@ -3,11 +3,10 @@
 Utilitaire Windows pour des sauvegardes régulières sur trois supports identiques :
 Google Drive et deux disques durs externes.
 
-1. **Checklist du PC** : il scanne le PC et liste les dossiers. Tu ranges toi-même les fichiers
-   dans ta structure d'archivage sur le Drive, puis tu coches. Au scan suivant, seuls les
-   fichiers nouveaux ou modifiés reviennent dans « À traiter ».
-2. **Synchronisation** : il compare le Drive (la référence) à chaque disque, montre les écarts,
-   puis copie ce que tu valides.
+1. **Trier un disque** : choisis un disque ou un dossier à scanner, coche les dossiers ou fichiers à
+   garder, puis « Transférer la sélection » pour les ranger dans le bon dossier de la **cible backup**.
+2. **Synchronisation** : l'outil compare la cible à chaque disque externe, montre les écarts, puis
+   copie ce que tu valides.
 
 ## Installation
 
@@ -17,27 +16,34 @@ Windows peut afficher un avertissement au premier lancement.
 
 Ou, avec Python 3.12 ou plus : `python -m backup_helper`. Aucune dépendance à installer.
 
-## Première utilisation (onglet Réglages)
+## Première utilisation
 
-1. **Google Drive** : le dossier qui contient ta structure, par exemple `G:\Mon Drive`.
-2. **Disques 1 et 2** : sur chacun, le dossier qui contient (ou contiendra) cette même structure.
-   Le disque est ensuite reconnu à son numéro de série, même si sa lettre change.
-3. **Dossiers d'archivage** : les dossiers du Drive à dupliquer sur les disques.
-4. **Emplacements à scanner** : les disques internes sont proposés d'office.
+1. **Cible backup** (en haut de l'onglet 1) : le dossier qui contient ta structure d'archivage, par
+   exemple un dossier de `G:\Mon Drive`.
+2. **Disque ou dossier à scanner** : `C:\`, `D:\`… puis « Scanner ». La cible elle-même est exclue du scan.
+3. Coche dans la colonne « Transférer », procède par petits lots : un lot, une destination. Un dossier
+   coché est recopié avec son nom et ses sous-dossiers. La dernière destination est proposée d'office.
+4. Dans l'onglet Réglages, choisis les disques 1 et 2 pour la synchronisation. Chacun est reconnu à son
+   numéro de série, même si sa lettre change.
+
+Si la cible contient aussi autre chose que tes archives (tout `Mon Drive`, par exemple), indique les
+dossiers concernés dans « Se limiter à ces dossiers de la cible ».
 
 ## Ce que fait l'outil, et ce qu'il ne fait pas
 
-- **Il ne supprime jamais un fichier.** Un fichier retiré du Drive reste sur les disques et apparaît
+- **Il ne supprime jamais un fichier.** Le transfert copie : l'original reste sur le PC. Un fichier retiré de la cible reste sur les disques et apparaît
   dans « En plus ici ». Conséquence : un fichier renommé ou déplacé y laisse aussi son ancienne copie.
-- Un fichier modifié **remplace** l'ancienne copie ; l'ancienne version n'est pas conservée.
+- À la synchronisation, un fichier modifié **remplace** l'ancienne copie ; l'ancienne version n'est pas conservée.
 - Rien n'est copié sans confirmation. Un fichier plus récent sur un disque n'est jamais écrasé d'office.
 - Chaque copie est relue avant de remplacer la précédente.
 - La vérification normale compare taille et date. **Contrôle complet** relit tout le contenu et
   détecte un fichier abîmé ; à faire de temps en temps. Si le Drive est en mode « streaming »,
   cela télécharge les fichiers.
-- « Synchronisé » signifie que le Drive **vu depuis ce PC** et les disques sont identiques. L'envoi vers
+- « Synchronisé » signifie que la cible **vue depuis ce PC** et les disques sont identiques. Si elle est sur Google Drive, l'envoi vers
   le cloud est fait par Google : vérifie que son icône indique que tout est à jour.
-- Cocher un dossier lance une recherche par nom et taille dans l'archive et signale les absents.
+- « Sauvegardé » signifie qu'un fichier de même nom, taille et date existe dans la cible, qu'il vient d'y être
+  transféré, ou que tu l'as marqué ainsi. Un fichier modifié ensuite revient « À traiter ».
+- Au transfert, un fichier de même nom mais de contenu différent n'est jamais remplacé sans te le demander.
 - Le scan ignore Windows, les programmes, `node_modules` et `AppData`. Certaines données peuvent se
   trouver dans `AppData` (sauvegardes de jeux, profils de messagerie) : pense à les archiver à part.
 
@@ -65,4 +71,4 @@ Google affiche un avertissement « application non validée », normal pour une 
     pip install pytest
     python -m pytest
 
-Réglages et coches : `%APPDATA%\BackupHelper`.
+Réglages et marquages : `%APPDATA%\BackupHelper`.

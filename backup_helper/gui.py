@@ -8,24 +8,23 @@ import sys
 import threading
 import tkinter as tk
 from datetime import datetime
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import fsutil, google, scan, sync
+from . import fsutil, google, scan, sync, transfer
 from .store import Store
 
 BG, CARD, INK, MUTED, LINE = "#f5f6f8", "#ffffff", "#1d2530", "#5d6878", "#d9dee6"
 ACCENT, GOOD, WARN, BAD = "#2457a6", "#1b7a43", "#9a5b00", "#b3261e"
 MAX_ROWS = 1000
 
-STATE_LABEL = {scan.TODO: "☐  À faire", scan.PARTIAL: "◪  À compléter",
-               scan.DONE: "☑  Fait", scan.IGNORED: "–  Ignoré"}
+NO_SCAN = "Choisis un disque ou un dossier, puis clique sur « Scanner »."
 KIND_LABEL = {
     sync.MISSING: "Fichiers manquants, à copier",
     sync.OUTDATED: "Fichiers périmés, à mettre à jour",
     sync.EXPORT: "Google Docs à exporter en Word / Excel",
-    sync.EXTRA: "En plus ici, absents de la référence (cocher pour les y recopier)",
-    sync.NEWER: "Plus récents ici que dans la référence (cocher pour mettre la référence à jour)",
-    sync.DAMAGED: "Même date mais contenu différent, à examiner (cocher pour reprendre la référence)",
+    sync.EXTRA: "En plus ici, absents de la cible (cocher pour les y recopier)",
+    sync.NEWER: "Plus récents ici que dans la cible (cocher pour mettre la cible à jour)",
+    sync.DAMAGED: "Même date mais contenu différent, à examiner (cocher pour reprendre la cible)",
 }
 KIND_ORDER = list(KIND_LABEL)
 
@@ -39,6 +38,10 @@ def when(ns: int) -> str:
 
 def nice_iso(iso: str) -> str:
     return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M") if iso else ""
+
+
+def label_of(i: int, support: dict) -> str:
+    return "Cible backup" if i == 0 else support["name"]
 
 
 def number(n: int) -> str:
@@ -60,6 +63,7 @@ class App(tk.Tk):
         self.queue: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
         self.busy = False
+        self.live = None
         self.closing = False
         self.job_buttons: list[ttk.Button] = []
         self._style()
@@ -141,33 +145,44 @@ class App(tk.Tk):
         return t
 
     def _build_checklist(self):
-        f = self._tab("1. Checklist du PC")
-        ttk.Label(f, text="Range tes fichiers dans la structure d'archivage de ton Drive, puis coche le dossier ici.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 10))
+        f = self._tab("1. Trier un disque")
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Label(top, text="Cible backup :").pack(side="left")
+        self.target_label = ttk.Label(top, font=("Segoe UI", 10, "bold"))
+        self.target_label.pack(side="left", padx=(6, 12))
+        self._button(top, "Changer…", lambda: self.pick_support(0))
+        line = ttk.Frame(f)
+        line.pack(fill="x", pady=(10, 0))
+        ttk.Label(line, text="Disque ou dossier à scanner :").pack(side="left", padx=(0, 6))
+        self.source = ttk.Combobox(line, width=44, postcommand=self._list_sources)
+        self.source.pack(side="left", padx=(0, 8))
+        self._button(line, "Parcourir…", self.pick_source)
+        self._button(line, "Scanner", self.start_scan, main=True)
         bar = ttk.Frame(f)
-        bar.pack(fill="x")
-        self._button(bar, "Scanner le PC", self.start_scan, main=True)
-        self._button(bar, "Cocher / décocher", self.toggle_done)
+        bar.pack(fill="x", pady=(12, 0))
+        self.transfer_btn = self._button(bar, "Transférer la sélection…", self.start_transfer, main=True)
+        self._button(bar, "Marquer déjà sauvegardé / annuler", self.toggle_done)
         self._button(bar, "Toujours ignorer / rétablir", self.toggle_ignore)
-        self._button(bar, "Voir les fichiers à traiter", self.show_pending)
-        self._button(bar, "Ouvrir le dossier", self.open_folder)
+        self._button(bar, "Ouvrir", self.open_folder)
         self.filter = ttk.Combobox(bar, values=["À traiter", "Tout", "Ignorés"], state="readonly", width=11)
         self.filter.set("À traiter")
         self.filter.pack(side="right")
         self.filter.bind("<<ComboboxSelected>>", lambda e: self.fill_checklist())
         ttk.Label(bar, text="Afficher").pack(side="right", padx=6)
-        self.check_info = ttk.Label(f, text="Aucun scan pour l'instant.")
+        self.check_info = ttk.Label(f, text=NO_SCAN, wraplength=1040)
         self.check_info.pack(anchor="w", pady=(10, 0))
         self.tree = self._table(f, [
-            ("state", "Backup", 130, "w"), ("pending", "À sauvegarder", 115, "e"),
-            ("total", "Fichiers", 85, "e"), ("size", "Taille", 90, "e"),
-            ("latest", "Modifié le", 95, "e"), ("done", "Coché le", 130, "e")], "Dossier", 380)
+            ("pick", "Transférer", 90, "center"), ("state", "État", 170, "w"),
+            ("total", "Fichiers", 80, "e"), ("size", "Taille", 90, "e"),
+            ("latest", "Modifié le", 100, "e")], "Dossiers et fichiers", 430)
         for tag, color in ((scan.DONE, GOOD), (scan.PARTIAL, WARN), (scan.IGNORED, MUTED)):
             self.tree.tag_configure(tag, foreground=color)
         self.tree.bind("<<TreeviewOpen>>", lambda e: self._expand(self.tree.focus()))
         self.tree.bind("<ButtonRelease-1>", self._tree_click)
-        self.tree.bind("<space>", lambda e: self.toggle_done() or "break")
-        self.nodes: dict[str, scan.Folder] = {}
+        self.tree.bind("<space>", lambda e: self.toggle_pick(self.tree.focus()) or "break")
+        # ligne -> (dossier, nom du fichier ou None)
+        self.lines: dict[str, tuple] = {}
 
     def _build_sync(self):
         f = self._tab("2. Synchronisation des supports")
@@ -194,15 +209,15 @@ class App(tk.Tk):
     def _build_settings(self):
         f = self._tab("3. Réglages")
         ttk.Label(f, text="Supports", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(f, text="Choisis sur chaque support le dossier qui contient ta structure d'archivage. "
-                          "Le Drive sert de référence (par exemple G:\\Mon Drive).",
+        ttk.Label(f, text="La cible backup contient tous tes fichiers rangés, par exemple un dossier de ton Google Drive (G:). "
+                          "Les disques durs en reçoivent la copie.",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
         grid = ttk.Frame(f)
         grid.pack(fill="x")
         grid.columnconfigure(1, weight=1)
         self.path_labels = []
         for i, s in enumerate(self.store.config["supports"]):
-            ttk.Label(grid, text=s["name"]).grid(row=i, column=0, sticky="w", padx=(0, 14), pady=3)
+            ttk.Label(grid, text=label_of(i, s)).grid(row=i, column=0, sticky="w", padx=(0, 14), pady=3)
             lab = ttk.Label(grid, background=CARD, padding=(8, 5))
             lab.grid(row=i, column=1, sticky="ew", pady=3)
             self.path_labels.append(lab)
@@ -212,14 +227,14 @@ class App(tk.Tk):
         lists = ttk.Frame(f)
         lists.pack(fill="both", expand=True, pady=(14, 0))
         self.lists = {}
-        for col, (key, title, add) in enumerate((
-                ("roots", "Dossiers d'archivage à synchroniser", self.add_root),
-                ("scan_roots", "Emplacements du PC à scanner", self.add_scan_root),
-                ("ignored", "Dossiers toujours ignorés", self.add_ignored))):
+        for col, (key, title, hint, add) in enumerate((
+                ("roots", "Se limiter à ces dossiers de la cible", "Facultatif. Liste vide : toute la cible.", self.add_root),
+                ("ignored", "Dossiers toujours ignorés", "Jamais proposés pendant le tri.", self.add_ignored))):
             lists.columnconfigure(col, weight=1, uniform="l")
             box = ttk.Frame(lists)
             box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 10, 0))
             ttk.Label(box, text=title, style="Title.TLabel").pack(anchor="w")
+            ttk.Label(box, text=hint, style="Muted.TLabel").pack(anchor="w")
             btns = ttk.Frame(box)
             btns.pack(side="bottom", fill="x", pady=(6, 0))
             self._button(btns, "Ajouter…", add)
@@ -238,17 +253,20 @@ class App(tk.Tk):
         self._button(g, "Choisir le fichier client Google…", self.pick_client, side="right")
 
     # --- tâches de fond ----------------------------------------------------
-    def run_job(self, label, work, done):
+    def run_job(self, label, work, done, live=None):
         """`work(progress)` tourne dans un fil ; `done(resultat)` dans l'interface."""
         if self.busy:
             return
         self.busy = True
+        self.live = live
         self.cancel.clear()
         for b in self.job_buttons:
             b.configure(state="disabled")
         self.stop.configure(state="normal")
         self.bar.start(12)
         self.status.configure(text=label)
+        if live:
+            live.configure(text=label)
 
         def target():
             try:
@@ -282,6 +300,8 @@ class App(tk.Tk):
             pass
         if message:
             self.status.configure(text=message)
+            if self.live:
+                self.live.configure(text=message)
         if end:
             self.busy = False
             self.bar.stop()
@@ -293,6 +313,8 @@ class App(tk.Tk):
                 self.destroy()
                 return
             self.status.configure(text={"cancelled": "Interrompu.", "error": "Échec."}.get(end[0], "Terminé."))
+            if self.live and end[0] != "done":
+                self.live.configure(text=self.status.cget("text"))
             if end[0] == "error":
                 messagebox.showerror("Assistant de sauvegarde", end[1])
             elif end[0] == "done":
@@ -308,18 +330,18 @@ class App(tk.Tk):
     def _startup(self):
         for w in self.store.warnings:
             messagebox.showwarning("Réglages", w)
-        if self.store.config["scan_roots"] is None:
-            self.store.config["scan_roots"] = fsutil.default_scan_roots()
-            self.store.save_config()
+        self.source.set(self.store.config["scan_path"] or next(
+            (d for d, _ in fsutil.available_drives()), ""))
         self.refresh_settings()
         self.refresh_cards()
-        if not self.configured():
-            self.tabs.select(2)
 
-    # --- supports ----------------------------------------------------------
-    def configured(self):
-        c = self.store.config
-        return bool(c["supports"][0]["path"] and c["roots"])
+    @property
+    def target_name(self):
+        return self.store.config["supports"][0]["name"]
+
+    def roots(self):
+        """Dossiers concernés, relatifs à la cible ; toute la cible par défaut."""
+        return list(self.store.config["roots"]) or [""]
 
     def locate_all(self) -> dict[str, str]:
         out = {}
@@ -331,6 +353,10 @@ class App(tk.Tk):
 
     def refresh_cards(self):
         self.bases = self.locate_all()
+        path = self.store.config["supports"][0]["path"]
+        self.target_label.configure(
+            text=(path + ("" if self.target_name in self.bases else "  (non accessible)")) if path else "non choisie",
+            foreground=INK if self.target_name in self.bases else BAD)
         for w in self.cards.winfo_children():
             w.destroy()
         for i, s in enumerate(self.store.config["supports"]):
@@ -338,7 +364,7 @@ class App(tk.Tk):
             card = ttk.Frame(self.cards, style="Card.TFrame", padding=12)
             card.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 10, 0))
             name = s["name"]
-            ttk.Label(card, text=name + (" (référence)" if i == 0 else ""),
+            ttk.Label(card, text=label_of(i, s),
                       style="Card.TLabel", font=("Segoe UI", 11, "bold")).pack(anchor="w")
             text, color = self.support_status(i, name, s["path"])
             ttk.Label(card, text=text, style="Card.TLabel", foreground=color,
@@ -369,23 +395,50 @@ class App(tk.Tk):
             parts.append(f"{len(rep.errors)} erreur(s) de lecture")
         return "Incomplet : " + ", ".join(parts), BAD
 
-    # --- checklist ---------------------------------------------------------
+    # --- tri d'un disque --------------------------------------------------
+    def _list_sources(self):
+        self.source.configure(values=[d + (f"   ({label})" if label else "")
+                                      for d, label in fsutil.available_drives()])
+
+    def _source_path(self):
+        text = self.source.get().strip().strip('"')
+        for d, label in fsutil.available_drives():
+            if label and text == f"{d}   ({label})":
+                return d
+        return text + "\\" if fsutil.WINDOWS and len(text) == 2 and text[1] == ":" else text
+
+    def pick_source(self):
+        if p := self._ask_dir("Disque ou dossier à scanner"):
+            self.source.set(p)
+
     def start_scan(self):
-        roots = self.store.config["scan_roots"]
-        if not roots:
-            messagebox.showinfo("Scan", "Ajoute d'abord un emplacement à scanner dans les réglages.")
+        path = self._source_path()
+        if not path or not os.path.isabs(path) or not os.path.isdir(fsutil.lp(path)):
+            messagebox.showinfo("Scan", "Choisis d'abord le disque ou le dossier à scanner.")
             return
-        exclude = []
-        self.bases = self.locate_all()
-        system = fsutil.path_key(os.environ.get("SystemDrive", "C:") + os.sep)
-        for base in self.bases.values():
-            exclude.append(base)
-            # Un disque de sauvegarde n'a pas à être scanné, même hors de son dossier d'archive.
-            if fsutil.WINDOWS and fsutil.path_key(fsutil.drive_root(base)) != system:
-                exclude.append(fsutil.drive_root(base))
-        self.run_job("Scan en cours…",
-                     lambda p: self.checklist.scan(roots, exclude, self.cancel, p),
-                     lambda _: self.fill_checklist())
+        self.refresh_cards()
+        target = self.bases.get(self.target_name)
+        exclude = list(self.bases.values())
+        for base in exclude:
+            if fsutil.is_inside(path, base):
+                messagebox.showinfo("Scan", f"{path}\n\nCet emplacement fait partie de {base}, qui sert déjà de cible "
+                                            "ou de disque de sauvegarde. Choisis un autre disque ou dossier.")
+                return
+        if target is None and not messagebox.askyesno(
+                "Pas de cible", "La cible backup n'est pas choisie ou pas accessible : les fichiers déjà sauvegardés "
+                                "ne pourront pas être reconnus.\n\nScanner quand même ?"):
+            return
+        self.store.config["scan_path"] = path
+        self.store.save_config()
+        roots = self.roots()
+
+        def work(p):
+            known = sync.index(sync.list_tree(target, roots, True, self.cancel, p)) if target else None
+            self.checklist.scan([path], exclude, self.cancel, p, known)
+
+        self.checklist.roots = []
+        self.fill_checklist()
+        self.run_job("Scan en cours…", work, lambda _: self.fill_checklist(opened={path}), live=self.check_info)
 
     def _visible(self, node):
         mode = self.filter.get()
@@ -395,117 +448,144 @@ class App(tk.Tk):
             return not node.ignored and node.pending > 0
         return node.ignored or node.total > 0
 
-    def fill_checklist(self):
-        opened = {self.nodes[i].path for i in self.nodes if self.tree.item(i, "open")}
-        sel = self.nodes.get(self.tree.focus())
+    def _shown_files(self, node):
+        mode = self.filter.get()
+        if node.ignored or mode == "Ignorés":
+            return []
+        return sorted(node.todo if mode == "À traiter" else node.files, key=str.casefold)
+
+    def fill_checklist(self, opened=None):
+        opened = {fsutil.path_key(p) for p in opened or ()}
+        opened |= {fsutil.path_key(n.path) for i, (n, f) in self.lines.items() if f is None and self.tree.item(i, "open")}
+        sel = self.lines.get(self.tree.focus())
         self.tree.delete(*self.tree.get_children())
-        self.nodes.clear()
+        self.lines.clear()
         for r in self.checklist.roots:
             self._add_node("", r)
-        if not opened and len(self.checklist.roots) == 1:
-            opened = {self.checklist.roots[0].path}
-        for iid in list(self.tree.get_children()):
-            self._reopen(iid, opened, sel.path if sel else None)
-        total = sum(r.total for r in self.checklist.roots if not r.ignored)
-        pending = sum(r.pending for r in self.checklist.roots if not r.ignored)
-        text = f"{number(total - pending)} fichiers cochés sur {number(total)}, {number(pending)} à traiter."
+        for iid in self.tree.get_children():
+            self._reopen(iid, opened, sel)
+        self._update_info()
+
+    def _update_info(self):
+        roots = [r for r in self.checklist.roots if not r.ignored]
+        n, size = sum(r.n_picked for r in roots), sum(r.picked_size for r in roots)
+        self.transfer_btn.configure(text=f"Transférer la sélection ({number(n)})…" if n else "Transférer la sélection…")
+        if not self.checklist.roots:
+            self.check_info.configure(text="⚠ " + "\n".join(self.checklist.errors[:3])
+                                      if self.checklist.errors else NO_SCAN)
+            return
+        total, pending = sum(r.total for r in roots), sum(r.pending for r in roots)
+        text = f"{number(total)} fichiers trouvés, {number(total - pending)} déjà sauvegardés, {number(pending)} à traiter."
+        if n:
+            text += f"  Sélection : {number(n)} fichiers, {fsutil.human(size)}."
         if self.checklist.errors:
             text += f"  ⚠ {number(len(self.checklist.errors))} élément(s) illisible(s), non comptés."
-        self.check_info.configure(text=text if self.checklist.roots else "Aucun scan pour l'instant.")
+        self.check_info.configure(text=text)
 
-    def _reopen(self, iid, opened, selected):
-        node = self.nodes[iid]
-        if node.path == selected:
+    def _reopen(self, iid, opened, sel):
+        if iid not in self.lines:
+            return
+        node, name = self.lines[iid]
+        if sel and sel[0] is node and sel[1] == name:
             self.tree.selection_set(iid)
             self.tree.focus(iid)
-        if node.path in opened:
+        if name is None and fsutil.path_key(node.path) in opened:
             self.tree.item(iid, open=True)
             self._expand(iid)
             for c in self.tree.get_children(iid):
-                self._reopen(c, opened, selected)
+                self._reopen(c, opened, sel)
+
+    def _line_values(self, node, name):
+        """(étiquette de couleur, valeurs des colonnes)."""
+        if name is not None:
+            size, mtime = node.files[name]
+            saved = name not in node.todo
+            box = "" if saved else "☑" if name in node.picked else "☐"
+            return (scan.DONE if saved else scan.TODO,
+                    (box, "Sauvegardé" if saved else "À traiter", "", fsutil.human(size), when(mtime)))
+        if node.ignored:
+            return scan.IGNORED, ("", "Ignoré", "", "", "")
+        box = "" if not node.pending else "☐" if not node.n_picked else "☑" if node.n_picked == node.pending else "◪"
+        state = "Sauvegardé" if not node.pending else f"{number(node.pending)} à traiter"
+        return node.state, (box, state, number(node.total), fsutil.human(node.size), when(node.latest))
 
     def _add_node(self, parent, node):
         if not self._visible(node):
             return
         name = node.path if node.parent is None else os.path.basename(node.path)
-        blank = node.ignored
-        iid = self.tree.insert(parent, "end", text="  " + name, tags=(node.state,), values=(
-            STATE_LABEL[node.state], "" if blank else number(node.pending),
-            "" if blank else number(node.total), "" if blank else sync.human(node.size),
-            "" if blank else when(node.latest), "" if blank else nice_iso(self.checklist.done_at(node))))
-        self.nodes[iid] = node
-        if any(self._visible(c) for c in node.children):
+        tag, values = self._line_values(node, None)
+        iid = self.tree.insert(parent, "end", text="  📁 " + name, tags=(tag,), values=values)
+        self.lines[iid] = node, None
+        if any(self._visible(c) for c in node.children) or self._shown_files(node):
             self.tree.insert(iid, "end", text="…")
 
     def _expand(self, iid):
-        node = self.nodes.get(iid)
-        if node is None:
+        if iid not in self.lines:
             return
+        node, name = self.lines[iid]
         kids = self.tree.get_children(iid)
-        if len(kids) == 1 and kids[0] not in self.nodes:
-            self.tree.delete(kids[0])
-            for c in sorted(node.children, key=lambda c: c.path.casefold()):
-                self._add_node(iid, c)
+        if name is not None or len(kids) != 1 or kids[0] in self.lines:
+            return
+        self.tree.delete(kids[0])
+        for c in sorted(node.children, key=lambda c: c.path.casefold()):
+            self._add_node(iid, c)
+        files = self._shown_files(node)
+        for f in files[:MAX_ROWS]:
+            tag, values = self._line_values(node, f)
+            self.lines[self.tree.insert(iid, "end", text="  " + f, tags=(tag,), values=values)] = node, f
+        if len(files) > MAX_ROWS:
+            self.tree.insert(iid, "end", text=f"  … et {number(len(files) - MAX_ROWS)} autres fichiers "
+                                              "(cocher le dossier les inclut)")
 
     def _tree_click(self, event):
-        if self.tree.identify_column(event.x) == "#1" and self.tree.identify_row(event.y) in self.nodes:
-            self.toggle_done()
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
+            self.toggle_pick(self.tree.identify_row(event.y))
+
+    def toggle_pick(self, iid):
+        if self.busy or iid not in self.lines:
+            return
+        self.checklist.pick(*self.lines[iid])
+        for i, line in self.lines.items():
+            tag, values = self._line_values(*line)
+            self.tree.item(i, values=values, tags=(tag,))
+        self._update_info()
 
     def _selected(self):
-        node = self.nodes.get(self.tree.focus())
-        if node is None:
-            messagebox.showinfo("Checklist", "Sélectionne d'abord un dossier.")
-        return node
+        line = self.lines.get(self.tree.focus())
+        if line is None:
+            messagebox.showinfo("Tri", "Clique d'abord sur une ligne du tableau.")
+        return line
 
     def toggle_done(self):
-        if self.busy or (node := self._selected()) is None or node.ignored:
+        if self.busy or (line := self._selected()) is None or line[0].ignored:
             return
-        if node.state == scan.DONE:
-            if not messagebox.askyesno("Décocher ?", f"Remettre « {node.path} » et ses sous-dossiers à faire ?"):
+        node, name = line
+        path = node.path if name is None else os.path.join(node.path, name)
+        if name in node.todo if name is not None else node.pending:
+            n = 1 if name is not None else node.pending
+            if not messagebox.askyesno(
+                    "Déjà sauvegardé ?", f"{path}\n\n{number(n)} fichier(s) ne seront plus proposés, sauf s'ils sont "
+                    "modifiés. Rien n'est copié : l'outil n'a pas retrouvé ces fichiers à l'identique dans la cible."):
+                return
+            if name is None:
+                self.checklist.mark_done(node)
+            else:
+                self.checklist.mark_files(node, [name])
+        else:
+            if not messagebox.askyesno("Annuler le marquage ?", f"Remettre « {node.path} » à traiter ?\n\nLes fichiers "
+                                       "retrouvés à l'identique dans la cible resteront « Sauvegardé »."):
                 return
             self.checklist.unmark(node)
-            self._after_mark()
-            return
-        self.bases = self.locate_all()
-        ref = self.bases.get(self.store.config["supports"][0]["name"])
-        if not ref or not self.store.config["roots"]:
-            if messagebox.askyesno("Référence non connectée",
-                                   "Impossible de vérifier que ces fichiers sont bien dans l'archive.\n\n"
-                                   "Cocher quand même ?", default="no"):
-                self._mark(node)
-            return
-        roots = self.store.config["roots"]
-
-        def work(p):
-            tree = sync.list_tree(ref, roots, True, self.cancel, p)
-            return self.checklist.missing_from(node, sync.index(tree)), len(tree.errors)
-
-        def done(result):
-            missing, errors = result
-            if missing:
-                shown = "\n".join("• " + os.path.basename(m) for m in missing[:8])
-                more = f"\n… et {number(len(missing) - 8)} autres" if len(missing) > 8 else ""
-                note = "\n\nCertains dossiers de l'archive sont illisibles." if errors else ""
-                if not messagebox.askyesno(
-                        "Fichiers introuvables dans l'archive",
-                        f"{number(len(missing))} fichier(s) de ce dossier n'ont pas été retrouvés dans "
-                        f"l'archive (même nom, même taille) :\n\n{shown}{more}{note}\n\n"
-                        "C'est normal si tu les as renommés ou laissés de côté. Cocher quand même ?",
-                        default="no"):
-                    return
-            self._mark(node)
-        self.run_job("Recherche des fichiers dans l'archive…", work, done)
-
-    def _mark(self, node):
-        self.checklist.mark_done(node)
-        self._after_mark()
-
-    def _after_mark(self):
         self.store.save_state()
         self.fill_checklist()
 
     def toggle_ignore(self):
-        if (node := self._selected()) is None:
+        if (line := self._selected()) is None:
+            return
+        node, name = line
+        if name is not None:
+            messagebox.showinfo("Ignorer", "Seuls les dossiers peuvent être ignorés. Pour un fichier, "
+                                           "utilise « Marquer déjà sauvegardé ».")
             return
         rescan = False
         if node.ignored:
@@ -518,52 +598,100 @@ class App(tk.Tk):
         if rescan:
             self.start_scan()
 
-    def show_pending(self):
-        if (node := self._selected()) is None:
-            return
-        files = self.checklist.all_pending(node)
-        win = tk.Toplevel(self)
-        win.title(f"À sauvegarder – {node.path}")
-        win.geometry("820x480")
-        ttk.Label(win, padding=10, text=f"{number(len(files))} fichier(s)" + (
-            f", {number(MAX_ROWS)} premiers affichés" if len(files) > MAX_ROWS else "")).pack(anchor="w")
-        text = tk.Text(win, wrap="none", relief="flat", font=("Segoe UI", 10), padx=10, pady=6)
-        sb = ttk.Scrollbar(win, command=text.yview)
-        text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        text.pack(fill="both", expand=True)
-        text.insert("1.0", "\n".join(files[:MAX_ROWS]))
-        text.configure(state="disabled")
-
     def open_folder(self):
-        if (node := self._selected()) is None:
+        if (line := self._selected()) is None:
             return
+        path = line[0].path
         try:
             if fsutil.WINDOWS:
-                os.startfile(node.path)
+                os.startfile(path)
             else:
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", node.path])
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
         except OSError as e:
-            messagebox.showerror("Ouverture", f"{node.path}\n{e.strerror or e}")
+            messagebox.showerror("Ouverture", f"{path}\n{e.strerror or e}")
+
+    # --- transfert vers la cible -------------------------------------------
+    def start_transfer(self):
+        chosen = self.checklist.selection()
+        if not chosen:
+            messagebox.showinfo("Transfert", "Coche d'abord des dossiers ou des fichiers dans la colonne « Transférer ».")
+            return
+        self.refresh_cards()
+        target = self.bases.get(self.target_name)
+        if not target:
+            messagebox.showinfo("Transfert", "Choisis d'abord la cible backup, en haut de cet onglet.")
+            return
+        # La dernière destination utilisée pour ce dossier du PC est proposée d'office.
+        key = fsutil.path_key(chosen[0][0].path)
+        memory = self.store.state["destinations"]
+        size = sum(n.files[f][0] for n, f, _ in chosen)
+        dest = DestinationDialog(self, target, self.roots(), memory.get(key, ""),
+                                 f"{number(len(chosen))} fichier(s), {fsutil.human(size)}", chosen[0][2]).result
+        if dest is None:
+            return
+        for node, _, _ in chosen:
+            memory[fsutil.path_key(node.path)] = dest
+        self.store.save_state()
+        folder = os.path.join(target, dest)
+        self.run_job("Préparation…", lambda p: transfer.prepare(chosen, folder, self.cancel, p),
+                     lambda plan: self._confirm_transfer(plan, target, folder))
+
+    def _confirm_transfer(self, plan, target, folder):
+        mode = transfer.KEEP_BOTH
+        if plan.conflict:
+            newer = f"\nAttention : {number(plan.newer_in_target)} sont plus récents dans la cible." if plan.newer_in_target else ""
+            names = "\n".join("• " + i.name for i in plan.conflict[:6])
+            answer = messagebox.askyesnocancel(
+                "Fichiers déjà présents", f"{number(len(plan.conflict))} fichier(s) existent déjà dans la destination avec "
+                f"un contenu différent :\n\n{names}{newer}\n\nOui : remplacer ceux de la cible\n"
+                "Non : garder les deux (copie renommée)\nAnnuler : ne rien transférer", default="no")
+            if answer is None:
+                return
+            mode = transfer.REPLACE if answer else transfer.KEEP_BOTH
+        need = sum(i.sig[0] for i in plan.new + plan.conflict)
+        if need > fsutil.free_space(target):
+            messagebox.showerror("Place insuffisante", f"Il faut {fsutil.human(need)} sur la cible, il reste "
+                                                       f"{fsutil.human(fsutil.free_space(target))}.")
+            return
+        count = len(plan.new) + len(plan.conflict)
+        same = f"\n{number(len(plan.present))} fichier(s) y sont déjà à l'identique." if plan.present else ""
+        if count and not messagebox.askyesno(
+                "Lancer le transfert ?", f"Copier {number(count)} fichier(s), {fsutil.human(need)}, vers :\n{folder}{same}\n\n"
+                                         "Les originaux restent sur ton PC."):
+            return
+
+        def done(result):
+            ok, errors, stopped = result
+            self.checklist.transferred([(i.node, i.name, i.sig) for i in ok])
+            self.store.save_state()
+            self.reports = {}
+            self.fill_diff()
+            self.refresh_cards()
+            self.fill_checklist()
+            text = f"{number(len(ok))} fichier(s) dans la cible" + (", transfert interrompu." if stopped else ".")
+            if errors:
+                messagebox.showwarning("Transfert", f"{text}\n{number(len(errors))} échec(s) :\n\n" + "\n".join(errors[:10]))
+            self.status.configure(text=text + " Pense à synchroniser tes disques (onglet 2).")
+        self.run_job("Transfert…", lambda p: transfer.execute(plan, mode, self.cancel, p), done)
 
     # --- synchronisation ---------------------------------------------------
     def start_verify(self):
-        if not self.configured():
-            messagebox.showinfo("Réglages", "Choisis d'abord le Drive et les dossiers d'archivage dans les réglages.")
+        if not self.store.config["supports"][0]["path"]:
+            messagebox.showinfo("Réglages", "Choisis d'abord la cible backup.")
             self.tabs.select(2)
             return
         self.bases = self.locate_all()
         supports = self.store.config["supports"]
         ref_name = supports[0]["name"]
         if ref_name not in self.bases:
-            messagebox.showerror("Référence", "Le Drive n'est pas accessible. Vérifie que Google Drive "
-                                              "pour ordinateur est lancé.")
+            messagebox.showerror("Cible backup", "La cible n'est pas accessible. Si elle est sur Google Drive, vérifie que "
+                                                 "l'application Google Drive est lancée.")
             return
         targets = {s["name"]: self.bases[s["name"]] for s in supports[1:] if s["name"] in self.bases}
         if not targets:
             messagebox.showinfo("Disques", "Aucun disque dur configuré n'est branché.")
             return
-        roots, deep = list(self.store.config["roots"]), self.deep.get()
+        roots, deep = self.roots(), self.deep.get()
         client = self.google if self.google and self.google.alive else None
         base, identical = self.bases[ref_name], self.store.state["identical"]
 
@@ -592,7 +720,7 @@ class App(tk.Tk):
         self.refresh_cards()
         self.fill_diff()
         absent = [s["name"] for s in self.store.config["supports"][1:] if s["name"] not in self.reports]
-        text = f"{number(len(ref.files))} fichiers dans la référence."
+        text = f"{number(len(ref.files))} fichiers dans la cible."
         if ref.google:
             text += f" {number(len(ref.google))} Google Docs à exporter sur les disques."
         if ref.unsupported:
@@ -619,7 +747,7 @@ class App(tk.Tk):
                 acts = [a for a in rep.actions if a.kind == kind]
                 if acts:
                     g = self.diff.insert(top, "end", values=(
-                        "" if kind == sync.EXPORT else sync.human(sum(a.size for a in acts)),))
+                        "" if kind == sync.EXPORT else fsutil.human(sum(a.size for a in acts)),))
                     self.groups[g] = acts
                     self._label_group(g)
                     self.diff.insert(g, "end", text="…")
@@ -640,7 +768,7 @@ class App(tk.Tk):
         acts = self.groups[g]
         for a in acts[:MAX_ROWS]:
             iid = self.diff.insert(g, "end", text=self._row_text(a),
-                                   values=("" if a.kind == sync.EXPORT else sync.human(a.size),))
+                                   values=("" if a.kind == sync.EXPORT else fsutil.human(a.size),))
             self.rows[iid] = a
         if len(acts) > MAX_ROWS:
             self.diff.insert(g, "end", text=f"… et {number(len(acts) - MAX_ROWS)} autres (la case du groupe s'y applique)")
@@ -691,7 +819,7 @@ class App(tk.Tk):
         replaced = sum(a.dst_sig is not None for a in acts)
         lines = [f"{number(sum(fsutil.is_inside(a.dst, b) for a in acts))} fichier(s) vers {n}"
                  for n, b in self.bases.items() if any(fsutil.is_inside(a.dst, b) for a in acts)]
-        msg = "\n".join(lines) + f"\n\nVolume : {sync.human(sum(a.size for a in acts))}"
+        msg = "\n".join(lines) + f"\n\nVolume : {fsutil.human(sum(a.size for a in acts))}"
         if replaced:
             msg += f"\n{number(replaced)} fichier(s) existant(s) seront remplacés."
         if not messagebox.askyesno("Lancer la copie ?", msg + "\nAucun fichier ne sera supprimé."):
@@ -729,6 +857,11 @@ class App(tk.Tk):
                 lb.insert("end", item)
         self.client_label.configure(text=c["google_client"] or "Aucun fichier client choisi (facultatif, voir le README).")
 
+    def _forget_scan(self):
+        """La cible a changé : le tri affiché ne vaut plus."""
+        self.checklist.roots, self.checklist.errors = [], []
+        self.fill_checklist()
+
     def _changed(self):
         self.store.save_config()
         self.reports = {}
@@ -742,17 +875,17 @@ class App(tk.Tk):
 
     def pick_support(self, i):
         supports = self.store.config["supports"]
-        p = self._ask_dir(f"Dossier de {supports[i]['name']}")
+        p = self._ask_dir(f"Dossier : {label_of(i, supports[i])}")
         if not p:
             return
         serial = fsutil.volume_serial(p) if i else None  # le volume virtuel du Drive n'est pas stable
         for j, s in enumerate(supports):
             if j != i and s["path"]:
                 if fsutil.is_inside(p, s["path"]) or fsutil.is_inside(s["path"], p):
-                    messagebox.showerror("Supports", f"Ce dossier chevauche celui de « {s['name']} ».")
+                    messagebox.showerror("Supports", f"Ce dossier chevauche celui de « {label_of(j, s)} ».")
                     return
                 if serial and serial == s["serial"] and not messagebox.askyesno(
-                        "Même disque", f"Ce dossier est sur le même disque que « {s['name']} » : une panne "
+                        "Même disque", f"Ce dossier est sur le même disque que « {label_of(j, s)} » : une panne "
                                        "détruirait les deux copies.\n\nLe choisir quand même ?", default="no"):
                     return
         supports[i].update(path=p, serial=serial)
@@ -760,14 +893,16 @@ class App(tk.Tk):
         # Les comparaisons mémorisées ne valent que pour l'ancien emplacement.
         self.store.state["identical"].clear()
         self.store.save_state()
+        if i == 0:
+            self._forget_scan()
         self._changed()
 
     def add_root(self):
         ref = self.store.config["supports"][0]["path"]
         if not ref:
-            messagebox.showinfo("Réglages", "Choisis d'abord l'emplacement du Drive.")
+            messagebox.showinfo("Réglages", "Choisis d'abord la cible backup.")
             return
-        p = self._ask_dir("Dossier d'archivage", ref)
+        p = self._ask_dir("Dossier de la cible", ref)
         if not p:
             return
         if not fsutil.is_inside(p, ref) or fsutil.path_key(p) == fsutil.path_key(ref):
@@ -778,12 +913,10 @@ class App(tk.Tk):
             messagebox.showerror("Réglages", "Ce dossier est déjà couvert par la liste.")
             return
         roots.append(os.path.relpath(p, ref))
+        self._forget_scan()
         self.store.state["last_ok"].clear()
         self.store.save_state()
         self._changed()
-
-    def add_scan_root(self):
-        self._add_path("scan_roots", "Emplacement à scanner")
 
     def add_ignored(self):
         self._add_path("ignored", "Dossier à toujours ignorer")
@@ -798,6 +931,8 @@ class App(tk.Tk):
         sel = self.lists[key].curselection()
         if sel:
             del self.store.config[key][sel[0]]
+            if key == "roots":
+                self._forget_scan()
             self._changed()
 
     def pick_client(self):
@@ -812,6 +947,121 @@ class App(tk.Tk):
             self._changed()
 
 
+class DestinationDialog(tk.Toplevel):
+    """Choix du dossier d'archivage. `result` : chemin relatif à la cible, ou None."""
+
+    def __init__(self, app, target, roots, start, summary, example):
+        super().__init__(app, bg=BG)
+        self.app, self.target, self.example, self.result = app, target, example, None
+        self.title("Où ranger la sélection ?")
+        self.geometry("640x560")
+        self.transient(app)
+        ttk.Label(self, text=f"{summary} à ranger dans la cible backup", style="Title.TLabel",
+                  padding=(14, 12, 14, 0)).pack(anchor="w")
+        bottom = ttk.Frame(self, padding=14)
+        bottom.pack(side="bottom", fill="x")
+        ttk.Button(bottom, text="Nouveau dossier…", command=self.new_folder).pack(side="left")
+        ttk.Button(bottom, text="Annuler", command=self.destroy).pack(side="right")
+        self.ok = ttk.Button(bottom, text="Ranger ici", style="Main.TButton", command=self.accept)
+        self.ok.pack(side="right", padx=8)
+        self.preview = ttk.Label(self, style="Muted.TLabel", padding=(14, 0), wraplength=600)
+        self.preview.pack(side="bottom", anchor="w")
+        box = ttk.Frame(self, padding=(14, 0))
+        box.pack(fill="both", expand=True)
+        self.tree = App._table(box, [], "Dossier de destination", 560)
+        self.tree.bind("<<TreeviewOpen>>", lambda e: self.expand(self.tree.focus()))
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show())
+        self.rels: dict[str, str] = {}
+        for r in roots:
+            iid = self.add("", r, r or target)
+            self.tree.item(iid, open=True)
+            self.expand(iid)
+        self.go_to(start)
+        self.grab_set()
+        app.wait_window(self)
+
+    def add(self, parent, rel, label):
+        iid = self.tree.insert(parent, "end", text="  📁 " + label)
+        self.rels[iid] = rel
+        self.tree.insert(iid, "end", text="…")
+        return iid
+
+    def expand(self, iid):
+        kids = self.tree.get_children(iid)
+        if len(kids) != 1 or kids[0] in self.rels:
+            return
+        self.tree.delete(kids[0])
+        rel = self.rels[iid]
+        try:
+            with os.scandir(fsutil.lp(os.path.join(self.target, rel))) as it:
+                names = [e.name for e in it if e.is_dir() and not fsutil.is_junk(e.name) and not fsutil.is_link(e)]
+        except OSError as e:
+            messagebox.showerror("Dossier illisible", e.strerror or str(e), parent=self)
+            return
+        for n in sorted(names, key=str.casefold):
+            self.add(iid, os.path.join(rel, n), n)
+
+    def go_to(self, rel):
+        """Ouvre l'arborescence jusqu'au dossier donné."""
+        level, best = self.tree.get_children(), None
+        while True:
+            step = next((i for i in level if i in self.rels and fsutil.is_inside(
+                os.path.join(self.target, rel), os.path.join(self.target, self.rels[i]))), None)
+            if step is None:
+                break
+            best = step
+            if fsutil.rel_key(self.rels[step]) == fsutil.rel_key(rel):
+                break
+            self.tree.item(step, open=True)
+            self.expand(step)
+            level = self.tree.get_children(step)
+        best = best or next(iter(self.tree.get_children()), None)
+        if best:
+            self.tree.selection_set(best)
+            self.tree.focus(best)
+            self.tree.see(best)
+
+    def current(self):
+        sel = self.tree.selection()
+        return sel[0] if sel and sel[0] in self.rels else None
+
+    def show(self):
+        iid = self.current()
+        self.ok.configure(state="normal" if iid else "disabled")
+        self.preview.configure(text="Exemple : " + os.path.join(self.target, self.rels[iid], self.example) if iid else "")
+
+    def new_folder(self):
+        iid = self.current()
+        if iid is None:
+            return
+        name = (simpledialog.askstring("Nouveau dossier", "Nom du dossier :", parent=self) or "").strip()
+        if not name:
+            return
+        if set(name) & set('<>:"/\\|?*') or name.endswith("."):
+            messagebox.showerror("Nouveau dossier", "Ce nom contient un caractère interdit par Windows.", parent=self)
+            return
+        self.tree.item(iid, open=True)
+        self.expand(iid)
+        rel = os.path.join(self.rels[iid], name)
+        try:
+            os.mkdir(fsutil.lp(os.path.join(self.target, rel)))
+        except FileExistsError:
+            pass
+        except OSError as e:
+            messagebox.showerror("Nouveau dossier", e.strerror or str(e), parent=self)
+            return
+        new = next((c for c in self.tree.get_children(iid)
+                    if fsutil.rel_key(self.rels[c]) == fsutil.rel_key(rel)), None) or self.add(iid, rel, name)
+        self.tree.selection_set(new)
+        self.tree.focus(new)
+        self.tree.see(new)
+
+    def accept(self):
+        if iid := self.current():
+            self.result = self.rels[iid]
+            self.destroy()
+
+
 def main():
     if fsutil.WINDOWS:
         import ctypes
@@ -819,4 +1069,5 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
+        ctypes.windll.kernel32.SetErrorMode(1)  # pas d'alerte système pour un lecteur vide
     App().mainloop()

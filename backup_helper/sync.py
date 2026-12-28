@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass, field
 
 from . import fsutil
-from .fsutil import rel_key
+from .fsutil import MTIME_TOLERANCE_NS, human, rel_key
 
 # Raccourcis Google : extension locale -> (type MIME d'export, extension exportée).
 GOOGLE_EXPORT = {
@@ -17,11 +17,10 @@ GOOGLE_EXPORT = {
 GOOGLE_OTHER = {".gform", ".gsite", ".gmap", ".gscript", ".gjam", ".gtable", ".glink", ".gvid",
                 ".gshortcut", ".gnote"}
 EXPORT_TAG = " (export Google)"
-MTIME_TOLERANCE_NS = 2_000_000_000  # exFAT/FAT arrondissent à 2 secondes
 
 MISSING, OUTDATED, EXPORT, EXTRA, NEWER, DAMAGED = (
     "missing", "outdated", "export", "extra", "newer", "damaged")
-# Cochés d'office : uniquement ce qui va de la référence vers les copies.
+# Cochés d'office : uniquement ce qui va de la cible vers les copies.
 SAFE_KINDS = {MISSING, OUTDATED, EXPORT}
 
 
@@ -54,7 +53,7 @@ class Tree:
 
     def uncertain(self, key: str) -> bool:
         """Vrai si l'absence de ce fichier peut venir d'une erreur de lecture."""
-        return any(key == u or key.startswith(u + "/") for u in self.unreadable)
+        return any(not u or key == u or key.startswith(u + "/") for u in self.unreadable)
 
 
 @dataclass
@@ -84,7 +83,7 @@ class Report:
 
     @property
     def complete(self) -> bool:
-        """Tout le contenu de la référence est présent, identique et vérifié."""
+        """Tout le contenu de la cible est présent, identique et vérifié."""
         return not self.errors and not self.unverified and all(a.kind == EXTRA for a in self.actions)
 
 
@@ -94,7 +93,7 @@ def list_tree(base: str, roots: list[str], must_exist: bool, cancel=None, progre
         top = os.path.join(base, root)
         if not os.path.isdir(fsutil.lp(top)):
             if must_exist:
-                raise SyncError(f"Dossier de référence introuvable : {top}")
+                raise SyncError(f"Dossier cible introuvable : {top}")
             continue
         stack = [root]
         while stack:
@@ -142,7 +141,7 @@ def export_rel(rel: str) -> str:
 
 def compare(ref: Tree, tree: Tree, support: str, identical: dict, deep=False,
             google=None, cancel=None, progress=None) -> Report:
-    """Écarts entre la référence et un support.
+    """Écarts entre la cible et un support.
 
     `identical` retient les contenus déjà comparés dont seules les dates
     diffèrent, pour ne pas les relire à chaque fois. `google`, s'il est fourni,
@@ -219,9 +218,12 @@ def compare(ref: Tree, tree: Tree, support: str, identical: dict, deep=False,
     return rep
 
 
-def index(tree: Tree) -> set:
-    """(nom, taille) de tous les fichiers archivés."""
-    return {(rel_key(os.path.basename(e.rel)), e.size) for e in tree.files.values()}
+def index(tree: Tree) -> dict:
+    """(nom, taille) -> dates de tous les fichiers de la cible."""
+    out: dict = {}
+    for e in tree.files.values():
+        out.setdefault((rel_key(os.path.basename(e.rel)), e.size), []).append(e.mtime)
+    return out
 
 
 def check_space(actions: list[Action], bases: dict) -> list[str]:
@@ -268,11 +270,3 @@ def execute(actions: list[Action], google=None, cancel=None, progress=None):
         except Exception as e:
             errors.append(f"{a.dst} : {getattr(e, 'strerror', None) or e}")
     return done, errors
-
-
-def human(n: float) -> str:
-    for unit in ("o", "Ko", "Mo", "Go"):
-        if n < 1024:
-            return f"{n:.0f} {unit}" if unit in ("o", "Ko") else f"{n:.1f} {unit}".replace(".", ",")
-        n /= 1024
-    return f"{n:.1f} To".replace(".", ",")

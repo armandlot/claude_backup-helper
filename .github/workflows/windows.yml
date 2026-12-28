@@ -17,6 +17,25 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           PYTHONUTF8: "1"
+      - name: Scan réel du disque C
+        shell: python
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          import sys, time
+          sys.path.insert(0, ".")
+          from backup_helper import fsutil, scan
+          print(fsutil.available_drives())
+          c = scan.Checklist({}, [])
+          t = time.time()
+          c.scan(["C:\\"], [])
+          r = c.roots[0]
+          print(f"{r.total} fichiers, {fsutil.human(r.size)}, {len(c.errors)} erreurs, {time.time() - t:.1f} s")
+          assert r.total > 0
+          t = time.time()
+          c.pick(r)
+          assert len(c.selection()) == r.total
+          print(f"sélection complète : {time.time() - t:.1f} s")
       - run: pyinstaller --onefile --windowed --name AssistantSauvegarde --paths . backup_helper/__main__.py
       - name: L'exécutable démarre
         shell: pwsh
@@ -55,7 +74,7 @@ jobs:
           Version de test pour Windows. Télécharge `AssistantSauvegarde.exe` ci-dessous et lance-le : aucune installation.
 
           L'exécutable n'est pas signé, Windows peut donc afficher un avertissement au premier lancement.
-          Pour un premier essai, branche un seul disque et lis la liste des écarts avant de copier.
+          Pour un premier essai, scanne un petit dossier et transfère quelques fichiers.
           Réglages et limites connues : voir le README.
           NOTES
           # La release existe déjà si elle a été créée depuis le site GitHub.

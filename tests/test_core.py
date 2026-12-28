@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from backup_helper import fsutil, google, scan, sync
+from backup_helper import fsutil, google, scan, sync, transfer
 from backup_helper.store import Store
 
 R = "Archives"
@@ -239,41 +239,144 @@ def test_read_stub(tmp_path):
     assert google.read_stub(str(p)) is None
 
 
-# --- checklist
+# --- tri et transfert
 
 def node(cl, name):
-    return next(n for r in cl.roots for n in cl._preorder(r) if os.path.basename(n.path) == name)
+    return next(n for r in cl.roots for n in r.subtree(ignored=True) if os.path.basename(n.path) == name)
 
 
-def test_checklist(tmp_path):
-    pc = tmp_path / "pc"
-    put(pc, "Docs/a.txt")
-    put(pc, "Docs/sub/b.txt")
-    put(pc, "Jeux/c.txt")
-    put(pc, "AppData/z.txt")
-    put(pc, "Drive/z.txt")
+@pytest.fixture
+def pc(tmp_path):
+    base = tmp_path / "pc"
+    put(base, "Docs/a.txt", "a")
+    put(base, "Docs/sub/b.txt", "bb")
+    put(base, "Jeux/c.txt", "ccc")
+    put(base, "AppData/z.txt")
+    put(base, "Cible/z.txt")
+    return base
+
+
+def scanned(pc, marks, ignored, known=None):
+    cl = scan.Checklist(marks, ignored)
+    cl.scan([str(pc), str(pc / "Docs")], [str(pc / "Cible")], known=known)
+    return cl
+
+
+def test_scan_marks_and_ignores(pc):
     marks, ignored = {}, []
-
-    def fresh():
-        cl = scan.Checklist(marks, ignored)
-        cl.scan([str(pc), str(pc / "Docs")], [str(pc / "Drive")])
-        return cl
-    cl = fresh()
-    assert len(cl.roots) == 1 and cl.roots[0].total == 3
+    cl = scanned(pc, marks, ignored)
+    root, = cl.roots
+    assert root.total == root.pending == 3
     cl.mark_done(node(cl, "Docs"))
-    assert cl.roots[0].state == scan.PARTIAL and node(cl, "sub").state == scan.DONE
+    assert root.state == scan.PARTIAL and node(cl, "sub").state == scan.DONE
     cl.ignore(node(cl, "Jeux"))
-    assert cl.roots[0].state == scan.DONE
+    assert root.state == scan.DONE
     # Une suppression ne redemande rien ; un nouveau fichier, si.
     (pc / "Docs/a.txt").unlink()
-    assert fresh().roots[0].state == scan.DONE
+    assert scanned(pc, marks, ignored).roots[0].state == scan.DONE
     put(pc, "Docs/sub/new.txt", "n")
-    cl = fresh()
-    assert [os.path.basename(p) for p in cl.all_pending(cl.roots[0])] == ["new.txt"]
-    assert cl.missing_from(node(cl, "Docs"), set()) and not cl.missing_from(node(cl, "Docs"), {("new.txt", 1)})
+    cl = scanned(pc, marks, ignored)
+    assert node(cl, "sub").todo == {"new.txt"} and cl.roots[0].pending == 1
     j = node(cl, "Jeux")
     assert j.ignored and cl.unignore(j) and ignored == []
-    assert node(fresh(), "Jeux").state == scan.TODO
+    assert node(scanned(pc, marks, ignored), "Jeux").state == scan.TODO
+
+
+def test_scan_of_the_target_itself_is_explained(pc):
+    cl = scan.Checklist({}, [])
+    cl.scan([str(pc / "Cible")], [str(pc / "Cible")])
+    assert not cl.roots and cl.errors
+
+
+def test_files_already_in_target_are_recognised(pc):
+    known = sync.index(sync.list_tree(str(pc / "Docs"), [""], True))
+    cl = scanned(pc, {}, [], known)
+    assert node(cl, "Docs").state == scan.DONE and node(cl, "Jeux").state == scan.TODO
+    put(pc, "Docs/a.txt", "z", 1_800_000_000)  # même taille, autre date
+    assert node(scanned(pc, {}, [], known), "Docs").todo == {"a.txt"}
+
+
+def test_selection_keeps_the_ticked_folder_name(pc):
+    cl = scanned(pc, {}, [])
+    docs, sub, jeux = node(cl, "Docs"), node(cl, "sub"), node(cl, "Jeux")
+
+    def rels():
+        return sorted(r.replace(os.sep, "/") for _, _, r in cl.selection())
+    cl.pick(sub)
+    assert rels() == ["sub/b.txt"] and cl.roots[0].n_picked == 1
+    cl.pick(docs)
+    assert rels() == ["Docs/a.txt", "Docs/sub/b.txt"]
+    cl.pick(docs, "a.txt")
+    cl.pick(jeux, "c.txt")
+    assert rels() == ["Docs/sub/b.txt", "c.txt"] and cl.roots[0].picked_size == 5
+    cl.ignore(jeux)
+    assert rels() == ["Docs/sub/b.txt"]
+    cl.pick(sub)
+    assert rels() == [] and cl.roots[0].n_picked == 0
+
+
+def run(cl, dest, mode=transfer.KEEP_BOTH):
+    plan = transfer.prepare(cl.selection(), str(dest))
+    ok, errors, stopped = transfer.execute(plan, mode)
+    assert not errors and not stopped
+    cl.transferred([(i.node, i.name, i.sig) for i in ok])
+    return plan
+
+
+def test_transfer(pc, tmp_path):
+    dest = tmp_path / "cible"
+    marks = {}
+    cl = scanned(pc, marks, [])
+    cl.pick(node(cl, "Docs"))
+    run(cl, dest)
+    assert (dest / "Docs/sub/b.txt").read_text() == "bb" and (pc / "Docs/sub/b.txt").exists()
+    assert node(cl, "Docs").state == scan.DONE and not cl.selection()
+    assert scanned(pc, marks, []).roots[0].pending == 1
+
+
+@pytest.mark.parametrize("mode,main,second", [("replace", "NEW!", None), ("keep_both", "old", "NEW!")])
+def test_transfer_conflicts(pc, tmp_path, mode, main, second):
+    dest = tmp_path / "cible"
+    put(dest, "Docs/a.txt", "old")
+    put(dest, "Docs/sub/b.txt", "bb", 1_500_000_000)  # même contenu, autre date
+    put(pc, "Docs/a.txt", "NEW!")
+    cl = scanned(pc, {}, [])
+    cl.pick(node(cl, "Docs"))
+    plan = run(cl, dest, mode)
+    assert (len(plan.new), len(plan.present), len(plan.conflict)) == (0, 1, 1)
+    assert (dest / "Docs/a.txt").read_text() == main
+    other = dest / "Docs/a (2).txt"
+    assert (other.read_text() if other.exists() else None) == second
+    assert cl.roots[0].pending == 1
+
+
+def test_same_name_twice_in_selection(pc, tmp_path):
+    put(pc, "Jeux/a.txt", "autre")
+    cl = scanned(pc, {}, [])
+    cl.pick(node(cl, "Docs"), "a.txt")
+    cl.pick(node(cl, "Jeux"), "a.txt")
+    run(cl, tmp_path / "cible", transfer.REPLACE)
+    assert sorted(p.read_text() for p in (tmp_path / "cible").iterdir()) == ["a", "autre"]
+
+
+def test_interrupted_transfer_marks_only_finished_files(pc, tmp_path):
+    cl = scanned(pc, {}, [])
+    cl.pick(cl.roots[0])
+    plan = transfer.prepare(cl.selection(), str(tmp_path / "cible"))
+    stop = threading.Event()
+    ok, _, stopped = transfer.execute(plan, transfer.KEEP_BOTH, stop,
+                                      lambda m: m.startswith("2/") and stop.set())
+    cl.transferred([(i.node, i.name, i.sig) for i in ok])
+    assert stopped and len(ok) == 1 and cl.roots[0].pending == 2
+
+
+def test_whole_target_without_root_list(two):
+    ref, d = two
+    put(ref, "a.txt")
+    put(ref, "System Volume Information/x")
+    rep = sync.compare(sync.list_tree(str(ref), [""], True), sync.list_tree(str(d), [""], False), "D1", {})
+    assert [a.rel for a in rep.actions] == ["a.txt"]
+    assert sync.execute(rep.actions) == (1, [])
 
 
 def test_store_keeps_corrupt_file(tmp_path):
@@ -292,4 +395,4 @@ def test_volume_identity(tmp_path):
     assert serial
     assert fsutil.locate(str(tmp_path), serial)
     assert fsutil.locate(str(tmp_path), "00000000") is None
-    assert fsutil.default_scan_roots()
+    assert any(d.upper().startswith("C:") for d, _ in fsutil.available_drives())

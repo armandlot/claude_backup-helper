@@ -18,19 +18,20 @@ def data_dir() -> str:
 
 
 DEFAULT_CONFIG = {
-    # Le premier support est la référence : c'est là qu'on range les fichiers.
+    # Le premier support est la cible : c'est là que tous les fichiers sont rangés.
     "supports": [
         {"name": "Google Drive", "path": "", "serial": None},
         {"name": "Disque dur 1", "path": "", "serial": None},
         {"name": "Disque dur 2", "path": "", "serial": None},
     ],
-    "roots": [],          # dossiers d'archivage, relatifs à chaque support
-    "scan_roots": None,   # None : pas encore choisi
+    "roots": [],          # limite à certains dossiers de la cible ; vide : toute la cible
+    "scan_path": "",      # dernier disque ou dossier scanné
     "ignored": [],        # dossiers du PC à toujours ignorer
     "google_client": "",  # chemin du JSON téléchargé depuis Google Cloud
 }
 DEFAULT_STATE = {
     "marks": {},      # dossier -> {"at", "files"} : ce qui a été coché
+    "destinations": {},  # dossier du PC -> dernière destination dans la cible
     "identical": {},  # contenus déjà comparés, aux dates différentes
     "last_ok": {},    # support -> date de la dernière vérification sans écart
 }

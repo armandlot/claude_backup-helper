@@ -1,8 +1,9 @@
-"""Scan du PC et checklist « backup fait »."""
+"""Scan d'un disque, tri des fichiers et sélection à transférer vers la cible."""
 from __future__ import annotations
 
 import hashlib
 import os
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -11,9 +12,8 @@ from . import fsutil
 # À la racine d'un disque : système et programmes.
 SYSTEM_AT_ROOT = {
     "windows", "windows.old", "program files", "program files (x86)", "programdata",
-    "$recycle.bin", "system volume information", "recovery", "perflogs", "msocache",
-    "$winreagent", "$windows.~bt", "$windows.~ws", "$sysreset", "config.msi",
-    "pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log.tmp",
+    "recovery", "perflogs", "msocache", "$winreagent", "$windows.~bt", "$windows.~ws",
+    "$sysreset", "config.msi", "pagefile.sys", "hiberfil.sys", "swapfile.sys", "dumpstack.log.tmp",
 }
 # Partout : données techniques qui se régénèrent.
 SYSTEM_ANYWHERE = {"appdata", "node_modules", "__pycache__"}
@@ -33,7 +33,7 @@ def file_id(name: str, size: int, mtime_ns: int) -> str:
                            digest_size=6).hexdigest()
 
 
-@dataclass
+@dataclass(eq=False)
 class Folder:
     path: str
     files: dict = field(default_factory=dict)     # nom -> (taille, mtime_ns)
@@ -41,11 +41,17 @@ class Folder:
     parent: "Folder | None" = None
     ignored: bool = False
     scanned: bool = True
+    todo: set = field(default_factory=set)        # fichiers directs restant à sauvegarder
+    # Fichiers directs sélectionnés -> dossier coché par l'utilisateur (None : fichier
+    # coché seul). L'arborescence est recopiée à partir de ce dossier.
+    picked: dict = field(default_factory=dict)
     # Totaux, sous-dossiers compris et dossiers ignorés exclus.
     total: int = 0
     pending: int = 0
     size: int = 0
     latest: int = 0
+    n_picked: int = 0
+    picked_size: int = 0
 
     @property
     def state(self) -> str:
@@ -55,35 +61,54 @@ class Folder:
             return DONE
         return TODO if self.pending == self.total else PARTIAL
 
-    def walk(self):
-        """Ce dossier et ses descendants non ignorés."""
-        stack = [self]
+    def add_up(self) -> None:
+        """Recalcule les totaux d'après les fichiers directs et les sous-dossiers."""
+        self.total, self.pending = len(self.files), len(self.todo)
+        self.size = sum(s for s, _ in self.files.values())
+        self.latest = max((m for _, m in self.files.values()), default=0)
+        self.n_picked = len(self.picked)
+        self.picked_size = sum(self.files[n][0] for n in self.picked)
+        for c in self.children:
+            if not c.ignored:
+                self.total += c.total
+                self.pending += c.pending
+                self.size += c.size
+                self.latest = max(self.latest, c.latest)
+                self.n_picked += c.n_picked
+                self.picked_size += c.picked_size
+
+    def subtree(self, ignored=False) -> list["Folder"]:
+        """Ce dossier et ses descendants, parents d'abord."""
+        out, stack = [], [self]
         while stack:
             node = stack.pop()
-            if node.ignored:
+            if node.ignored and not ignored:
                 continue
-            yield node
+            out.append(node)
             stack.extend(node.children)
+        return out
 
 
 class Checklist:
     def __init__(self, marks: dict, ignored: list):
-        self.marks = marks
+        self.marks = marks      # fichiers déclarés sauvegardés
         self.ignored = ignored
         self.roots: list[Folder] = []
         self.errors: list[str] = []
+        self.known: dict = {}   # contenu de la cible : (nom, taille) -> dates
 
     # -- scan
-    def scan(self, roots: list[str], exclude: list[str], cancel=None, progress=None) -> None:
+    def scan(self, roots: list[str], exclude: list[str], cancel=None, progress=None, known=None) -> None:
         kept: list[str] = []
         for r in sorted({os.path.abspath(r) for r in roots}, key=len):
             if not any(fsutil.is_inside(r, k) for k in kept):
                 kept.append(r)
         excluded = {fsutil.path_key(p) for p in exclude}
         ignored = {fsutil.path_key(p) for p in self.ignored}
-        found, errors, count = [], [], 0
+        found, errors, folders, files, last = [], [], 0, 0, 0.0
         for r in kept:
-            if fsutil.path_key(r) in excluded:
+            if any(fsutil.is_inside(r, p) for p in exclude):
+                errors.append(f"{r} : fait partie de la cible ou d'un disque de sauvegarde")
                 continue
             top = Folder(r)
             found.append(top)
@@ -94,9 +119,10 @@ class Checklist:
                 if fsutil.path_key(node.path) in ignored:
                     node.ignored, node.scanned = True, False
                     continue
-                count += 1
-                if progress and count % 200 == 0:
-                    progress(f"{count} dossiers lus – {node.path}")
+                folders += 1
+                if progress and time.monotonic() - last > 0.1:
+                    last = time.monotonic()
+                    progress(f"Scan : {folders} dossiers, {files} fichiers – {node.path}")
                 try:
                     with os.scandir(fsutil.lp(node.path)) as it:
                         entries = list(it)
@@ -107,8 +133,8 @@ class Checklist:
                     try:
                         if is_system(e.name, node.path) or fsutil.is_junk(e.name) or fsutil.is_link(e):
                             continue
-                        full = os.path.join(node.path, e.name)
                         if e.is_dir(follow_symlinks=False):
+                            full = os.path.join(node.path, e.name)
                             if fsutil.path_key(full) not in excluded:
                                 child = Folder(full, parent=node)
                                 node.children.append(child)
@@ -116,79 +142,110 @@ class Checklist:
                         elif e.is_file(follow_symlinks=False):
                             st = e.stat(follow_symlinks=False)
                             node.files[e.name] = (st.st_size, st.st_mtime_ns)
+                            files += 1
                     except OSError as err:
                         errors.append(f"{os.path.join(node.path, e.name)} : {err.strerror or err}")
+        if progress:
+            progress(f"Tri de {files} fichiers…")
+        self.known = known or {}
+        for root in found:
+            self._refresh(root)
         self.roots, self.errors = found, errors
-        self.recompute()
 
     # -- états
-    def pending_files(self, node: Folder) -> list[str]:
-        """Fichiers directs du dossier, nouveaux ou modifiés depuis la coche."""
-        mark = self.marks.get(fsutil.path_key(node.path))
-        if not mark:
-            return list(node.files)
-        known = set(mark["files"])
-        return [n for n, (s, m) in node.files.items() if file_id(n, s, m) not in known]
+    def _is_saved(self, name, sig, mark: set) -> bool:
+        if file_id(name, *sig) in mark:
+            return True
+        dates = self.known.get((fsutil.rel_key(name), sig[0]), ())
+        return any(abs(d - sig[1]) <= fsutil.MTIME_TOLERANCE_NS for d in dates)
 
-    def recompute(self) -> None:
-        for root in self.roots:
-            for node in reversed(list(self._preorder(root))):
-                node.total = len(node.files)
-                node.pending = len(self.pending_files(node))
-                node.size = sum(s for s, _ in node.files.values())
-                node.latest = max((m for _, m in node.files.values()), default=0)
-                for c in node.children:
-                    if not c.ignored:
-                        node.total += c.total
-                        node.pending += c.pending
-                        node.size += c.size
-                        node.latest = max(node.latest, c.latest)
+    def _refresh(self, node: Folder) -> None:
+        """Réévalue un dossier et ses descendants, puis les totaux des parents."""
+        for n in reversed(node.subtree(ignored=True)):
+            mark = set(self.marks.get(fsutil.path_key(n.path), {}).get("files", ()))
+            n.todo = {f for f, sig in n.files.items() if not self._is_saved(f, sig, mark)}
+            n.picked = {f: a for f, a in n.picked.items() if f in n.todo and not n.ignored}
+            n.add_up()
+        self._up(node.parent)
 
     @staticmethod
-    def _preorder(root: Folder):
-        stack = [root]
-        while stack:
-            node = stack.pop()
-            yield node
-            stack.extend(node.children)
+    def _up(node: Folder | None) -> None:
+        while node is not None:
+            node.add_up()
+            node = node.parent
 
-    def all_pending(self, node: Folder) -> list[str]:
-        """Chemins complets restant à sauvegarder, sous-dossiers compris."""
-        return [os.path.join(n.path, f) for n in node.walk() for f in self.pending_files(n)]
+    # -- sélection à transférer
+    def pick(self, node: Folder, name: str | None = None) -> None:
+        """Coche ou décoche un dossier entier, ou un seul de ses fichiers."""
+        if node.ignored:
+            return
+        if name is not None:
+            if name in node.picked:
+                del node.picked[name]
+            elif name in node.todo:
+                node.picked[name] = None
+            self._up(node)
+            return
+        select = node.n_picked < node.pending
+        for n in reversed(node.subtree()):
+            n.picked = dict.fromkeys(n.todo, node) if select else {}
+            n.add_up()
+        self._up(node.parent)
 
-    # -- actions
+    def selection(self) -> list[tuple[Folder, str, str]]:
+        """(dossier, nom, chemin relatif à créer dans la destination)."""
+        out = []
+        for root in self.roots:
+            for n in root.subtree():
+                for name, anchor in n.picked.items():
+                    rel = name
+                    if anchor is not None:
+                        inside = os.path.relpath(os.path.join(n.path, name), anchor.path)
+                        rel = os.path.join(os.path.basename(anchor.path), inside)
+                    out.append((n, name, rel))
+        return out
+
+    # -- « déjà sauvegardé »
+    def mark_files(self, node: Folder, names, refresh=True) -> None:
+        key = fsutil.path_key(node.path)
+        ids = set(self.marks.get(key, {}).get("files", ()))
+        present = {n: file_id(n, *sig) for n, sig in node.files.items()}
+        ids = (ids & set(present.values())) | {present[n] for n in names}
+        self.marks[key] = {"at": datetime.now().isoformat(timespec="minutes"), "files": sorted(ids)}
+        if refresh:
+            self._refresh(node)
+
     def mark_done(self, node: Folder) -> None:
-        now = datetime.now().isoformat(timespec="minutes")
-        for n in node.walk():
-            if n.files:
-                self.marks[fsutil.path_key(n.path)] = {
-                    "at": now, "files": [file_id(f, s, m) for f, (s, m) in n.files.items()]}
-        self.recompute()
+        for n in node.subtree():
+            if n.todo:
+                self.mark_files(n, n.todo, refresh=False)
+        self._refresh(node)
 
     def unmark(self, node: Folder) -> None:
-        for n in node.walk():
+        for n in node.subtree():
             self.marks.pop(fsutil.path_key(n.path), None)
-        self.recompute()
+        self._refresh(node)
 
-    def done_at(self, node: Folder) -> str:
-        return max((self.marks[k]["at"] for n in node.walk()
-                    if (k := fsutil.path_key(n.path)) in self.marks), default="")
+    def transferred(self, done: list[tuple[Folder, str, tuple]]) -> None:
+        """Enregistre les fichiers dont la copie dans la cible est vérifiée."""
+        by_node: dict[int, tuple] = {}
+        for node, name, sig in done:
+            node.files[name] = sig
+            by_node.setdefault(id(node), (node, []))[1].append(name)
+        for node, names in by_node.values():
+            self.mark_files(node, names)
 
+    # -- dossiers ignorés
     def ignore(self, node: Folder) -> None:
         if not node.ignored:
             node.ignored = True
             self.ignored.append(node.path)
-            self.recompute()
+            self._refresh(node)
 
     def unignore(self, node: Folder) -> bool:
         """Renvoie True si un nouveau scan est nécessaire pour voir le contenu."""
         key = fsutil.path_key(node.path)
         self.ignored[:] = [p for p in self.ignored if fsutil.path_key(p) != key]
         node.ignored = False
-        self.recompute()
+        self._refresh(node)
         return not node.scanned
-
-    def missing_from(self, node: Folder, index: set) -> list[str]:
-        """Fichiers à sauvegarder dont ni le nom ni la taille ne se retrouvent dans l'archive."""
-        return [os.path.join(n.path, f) for n in node.walk() for f in self.pending_files(n)
-                if (fsutil.rel_key(f), n.files[f][0]) not in index]

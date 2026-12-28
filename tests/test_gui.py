@@ -44,12 +44,12 @@ def app(tmp_path, monkeypatch):
     store = Store(str(tmp_path / "cfg"))
     for s, p in zip(store.config["supports"], (drive, d1, d2)):
         s["path"] = str(p)
-    store.config.update(roots=["Archives"], scan_roots=[str(pc)])
+    store.config.update(roots=["Archives"], scan_path=str(pc))
     try:
         a = gui.App(store)
     except tk.TclError as e:
         pytest.skip(f"pas d'écran : {e}")
-    a.asked, a.pc, a.d1, a.d2 = asked, pc, d1, d2
+    a.asked, a.pc, a.d1, a.d2, a.drive = asked, pc, d1, d2, drive
     a.geometry("1120x740+0+0")
     pump(a)
     yield a
@@ -67,38 +67,60 @@ def pump(app, seconds=0.5, limit=20):
         time.sleep(.01)
 
 
-def select(app, name):
-    for iid, n in app.nodes.items():
-        if os.path.basename(n.path) == name:
-            app.tree.focus(iid)
-            app.tree.selection_set(iid)
-            return n
-    raise AssertionError(name)
+def line(app, name):
+    """Déplie tout et renvoie la ligne d'un dossier ou d'un fichier."""
+    for _ in range(4):
+        for iid, (n, f) in list(app.lines.items()):
+            if f is None:
+                app.tree.item(iid, open=True)
+                app._expand(iid)
+    return next(i for i, (n, f) in app.lines.items() if (f or os.path.basename(n.path)) == name)
 
 
-def test_checklist(app):
+def test_sort_and_transfer(app, monkeypatch):
     app.start_scan()
     pump(app)
-    select(app, "Documents")
-    app.tree.item(app.tree.focus(), open=True)
-    app._expand(app.tree.focus())
-    app.asked.clear()
-    select(app, "Budget")
-    app.toggle_done()
-    pump(app)
-    assert not app.asked  # tout est dans l'archive : aucune alerte
-    n = select(app, "Notes")
-    app.toggle_done()
-    pump(app)
-    assert "idée.txt" in app.asked[0][1][1]  # non archivé : confirmation demandée
-    assert n.state == scan.DONE
-    select(app, "Jeux")
+    root = app.checklist.roots[0]
+    assert root.total == 3 and root.pending == 2  # le budget est déjà dans la cible
+    app.tree.focus(line(app, "Jeux"))
     app.toggle_ignore()
+    assert Store(app.store.dir).config["ignored"] == [str(app.pc / "Jeux")]
+    app.toggle_pick(line(app, "Notes"))
     app.filter.set("Tout")
     app.fill_checklist()
-    app.asked.clear()
-    shot(app, "checklist")
-    assert Store(app.store.dir).config["ignored"] == [str(app.pc / "Jeux")]
+    line(app, "Notes")
+    shot(app, "tri")
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: "Écrits")
+
+    def drive_dialog():
+        d = next(w for w in app.winfo_children() if isinstance(w, gui.DestinationDialog))
+        d.new_folder()
+        shot(app, "destination")
+        d.accept()
+    app.after(300, drive_dialog)
+    app.start_transfer()
+    pump(app)
+    assert (app.drive / "Archives/Écrits/Notes/idée.txt").read_text() == "pas archivé"
+    assert (app.pc / "Documents/Notes/idée.txt").exists()
+    assert root.state == scan.DONE
+    assert set(app.store.state["destinations"].values()) == {os.path.join("Archives", "Écrits")}
+
+
+def test_scan_disk_holding_the_target(app):
+    """Cible et disque scanné sur le même disque : tout est scanné sauf la cible."""
+    app.source.set(str(app.pc.parent))
+    app.start_scan()
+    pump(app)
+    names = {os.path.basename(c.path) for c in app.checklist.roots[0].children}
+    assert "PC" in names and not names & {"Mon Drive", "Disque1", "Disque2"}
+
+
+def test_scan_never_fails_silently(app):
+    for bad in ("", "Z:/absent", str(app.drive / "Archives")):
+        app.asked.clear()
+        app.source.set(bad)
+        app.start_scan()
+        assert app.asked and not app.busy
 
 
 def test_sync(app):
