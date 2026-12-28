@@ -1,5 +1,9 @@
 # Versions
 
+## 0.2.1
+
+- Le nom de l'exécutable contient le numéro de version. L'application est identique à la 0.2.0.
+
 ## 0.2.0
 
 - Nouvel onglet « Trier un disque » : choisir un disque ou un dossier, cocher dossiers et fichiers, puis

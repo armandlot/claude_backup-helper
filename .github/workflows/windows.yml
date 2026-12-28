@@ -36,21 +36,24 @@ jobs:
           c.pick(r)
           assert len(c.selection()) == r.total
           print(f"sélection complète : {time.time() - t:.1f} s")
-      - run: pyinstaller --onefile --windowed --name AssistantSauvegarde --paths . backup_helper/__main__.py
+      - name: Nom du fichier avec la version
+        shell: bash
+        run: echo "APP=AssistantSauvegarde-$(python -c 'import backup_helper; print(backup_helper.__version__)')" >> "$GITHUB_ENV"
+      - run: pyinstaller --onefile --windowed --name ${{ env.APP }} --paths . backup_helper/__main__.py
       - name: L'exécutable démarre
         shell: pwsh
         run: |
           $env:BACKUP_HELPER_DATA = "$env:RUNNER_TEMP\data"
-          Start-Process dist\AssistantSauvegarde.exe
+          Start-Process "dist\$env:APP.exe"
           Start-Sleep 15
-          $p = Get-Process AssistantSauvegarde | Where-Object MainWindowTitle -eq "Assistant de sauvegarde"
+          $p = Get-Process $env:APP | Where-Object MainWindowTitle -eq "Assistant de sauvegarde"
           if (-not $p) { throw "Fenêtre absente" }
           if (-not (Test-Path "$env:BACKUP_HELPER_DATA\config.json")) { throw "Réglages non créés" }
-          Stop-Process -Name AssistantSauvegarde
+          Stop-Process -Name $env:APP
       - uses: actions/upload-artifact@v4
         with:
           name: AssistantSauvegarde
-          path: dist/AssistantSauvegarde.exe
+          path: dist/${{ env.APP }}.exe
           if-no-files-found: error
   # Publie une release dès que la version de backup_helper/__init__.py est nouvelle.
   release:
@@ -75,19 +78,20 @@ jobs:
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' backup_helper/__init__.py)
           tag="v$version"
+          exe="AssistantSauvegarde-$version.exe"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
             echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version $version"; exit 1
           fi
           assets=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
-          if grep -qx AssistantSauvegarde.exe <<< "$assets"; then
+          if grep -qxF "$exe" <<< "$assets"; then
             echo "::notice::$tag est déjà publiée : rien à faire."; exit 0
           fi
           awk -v h="## $version" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || { echo "::error::$version est absente de CHANGELOG.md"; exit 1; }
-          printf '\nTélécharge `AssistantSauvegarde.exe` et lance-le, sans installation. Il n’est pas signé : Windows peut afficher un avertissement.\n' >> notes.md
-          sha256sum AssistantSauvegarde.exe > SHA256.txt
+          printf '\nTélécharge `%s` et lance-le, sans installation. Il n’est pas signé : Windows peut afficher un avertissement.\n' "$exe" >> notes.md
+          sha256sum "$exe" > SHA256.txt
           # La release peut déjà exister, sans fichiers, si elle a été créée depuis le site GitHub.
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --draft \
             --target "$GITHUB_SHA" --prerelease --title "Assistant de sauvegarde $tag" --notes-file notes.md
-          gh release upload "$tag" AssistantSauvegarde.exe SHA256.txt --clobber
+          gh release upload "$tag" "$exe" SHA256.txt --clobber
           gh release edit "$tag" --draft=false

@@ -10,7 +10,7 @@ Google Drive et deux disques durs externes.
 
 ## Installation
 
-Télécharge `AssistantSauvegarde.exe` depuis la page
+Télécharge `AssistantSauvegarde-<version>.exe` depuis la page
 [Releases](https://github.com/armandlot/claude_backup-helper/releases) et lance-le. Il n'est pas signé :
 Windows peut afficher un avertissement au premier lancement.
 
